@@ -131,6 +131,7 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                     )
                     AppTab.COACH -> CoachFocusScreen(
                         state = state,
+                        onSelectLanguage = viewModel::setPreferredLanguage,
                         onSelectFocusMinutes = viewModel::setFocusMinutes,
                         onToggleFocusTimer = viewModel::toggleFocusTimer,
                         onResetFocusTimer = viewModel::resetFocusTimer,
@@ -201,6 +202,7 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
         if (state.showAddPdfSheet) {
             AddPdfSheet(
                 state = state,
+                onSelectLanguage = viewModel::setPreferredLanguage,
                 onDismiss = viewModel::dismissAddPdfSheet,
                 onPdfPicked = viewModel::onPdfPicked,
                 onClearPdf = viewModel::clearSelectedPdf,
@@ -211,10 +213,14 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
         state.selectedTask?.let { task ->
             TaskDetailSheet(
                 task = task,
+                preferredLanguage = state.preferredLanguage,
                 explanationState = state.explanationState,
+                quizState = state.quizState,
+                onSelectLanguage = viewModel::setPreferredLanguage,
                 onDismiss = viewModel::dismissTaskDetail,
                 onToggleComplete = { viewModel.toggleTask(task) },
-                onExplainClick = viewModel::explainSelectedTask
+                onExplainClick = viewModel::explainSelectedTask,
+                onQuizClick = viewModel::generateQuizForSelectedTask
             )
         }
     }

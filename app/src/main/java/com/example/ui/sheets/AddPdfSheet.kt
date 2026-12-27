@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.pdf.PdfHelper
 import com.example.ui.PdfIngestionState
+import com.example.ui.StudyLanguage
 import com.example.ui.StudyUiState
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassButton
@@ -68,6 +69,7 @@ import com.example.ui.theme.SlateMuted
 @Composable
 fun AddPdfSheet(
     state: StudyUiState,
+    onSelectLanguage: (StudyLanguage) -> Unit,
     onDismiss: () -> Unit,
     onPdfPicked: (android.net.Uri) -> Unit,
     onClearPdf: () -> Unit,
@@ -304,6 +306,25 @@ fun AddPdfSheet(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // Plan & AI Language selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Plan & Explanation Language",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MistSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StudyLanguage.entries.forEach { lang ->
+                        LiquidGlassChip(
+                            label = lang.label,
+                            selected = state.preferredLanguage == lang,
+                            accent = if (lang == StudyLanguage.ARABIC) AuroraMint else GlacierCyan,
+                            onClick = { if (!isBusy) onSelectLanguage(lang) }
+                        )
+                    }
+                }
+            }
 
             // Year length selector
             if (!isMerge) {

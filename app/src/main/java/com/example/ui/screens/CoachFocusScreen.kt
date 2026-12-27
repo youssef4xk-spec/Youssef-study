@@ -52,6 +52,11 @@ import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassChip
 import com.example.ui.components.LiquidGlassSecondaryButton
 import com.example.ui.components.LiquidProgressRing
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.example.ui.StudyLanguage
+import com.example.ui.containsArabic
 import com.example.ui.theme.AbyssNight
 import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.CoralRose
@@ -66,6 +71,7 @@ import com.example.ui.theme.SlateMuted
 @Composable
 fun CoachFocusScreen(
     state: StudyUiState,
+    onSelectLanguage: (StudyLanguage) -> Unit,
     onSelectFocusMinutes: (Int) -> Unit,
     onToggleFocusTimer: () -> Unit,
     onResetFocusTimer: () -> Unit,
@@ -74,11 +80,20 @@ fun CoachFocusScreen(
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
-    val quickPrompts = listOf(
-        "What should I study today?",
-        "Make a 3-question quiz",
-        "Give me memory tips"
-    )
+    val quickPrompts = if (state.preferredLanguage == StudyLanguage.ARABIC) {
+        listOf(
+            "اشرح لي الدرس القادم ببساطة",
+            "اعمل اختبار 5 أسئلة مع الإجابة",
+            "نصائح للحصول على الدرجة النهائية"
+        )
+    } else {
+        listOf(
+            "اشرح لي الدرس القادم",
+            "اعمل اختبار 5 أسئلة",
+            "What should I study today?",
+            "Make a 5-question quiz"
+        )
+    }
 
     val timer = state.focusTimer
     val totalSec = (timer.selectedMinutes * 60).coerceAtLeast(1)
@@ -198,6 +213,23 @@ fun CoachFocusScreen(
                 }
             }
 
+            // Language selector for Arabic / English / Auto coaching
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StudyLanguage.entries.forEach { lang ->
+                        LiquidGlassChip(
+                            label = lang.label,
+                            selected = state.preferredLanguage == lang,
+                            accent = if (lang == StudyLanguage.ARABIC) AuroraMint else GlacierCyan,
+                            onClick = { onSelectLanguage(lang) }
+                        )
+                    }
+                }
+            }
+
             // Quick Prompt Chips
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,6 +264,7 @@ fun CoachFocusScreen(
 
             items(state.coachMessages, key = { it.id }) { message ->
                 val isUser = message.role == "user"
+                val isRtl = message.content.containsArabic()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
@@ -241,12 +274,16 @@ fun CoachFocusScreen(
                         accentTint = if (isUser) GlacierCyan else PeriwinkleIris,
                         modifier = Modifier.widthIn(max = 500.dp)
                     ) {
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = IceWhite,
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp)
-                        )
+                        CompositionLocalProvider(
+                            LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                        ) {
+                            Text(
+                                text = message.content,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = IceWhite,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -276,13 +313,18 @@ fun CoachFocusScreen(
                 }
                 is CoachReplyState.Streaming -> {
                     item {
+                        val isRtl = reply.text.containsArabic()
                         LiquidGlassCard(cornerRadius = 20.dp, accentTint = AuroraMint) {
-                            Text(
-                                text = reply.text,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = IceWhite,
-                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp)
-                            )
+                            CompositionLocalProvider(
+                                LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                            ) {
+                                Text(
+                                    text = reply.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = IceWhite,
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp)
+                                )
+                            }
                         }
                     }
                 }

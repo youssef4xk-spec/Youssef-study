@@ -6,6 +6,16 @@ import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
 import com.example.data.pdf.SelectedPdfPayload
 
+enum class StudyLanguage(val label: String) {
+    AUTO("Auto"),
+    ARABIC("العربية"),
+    ENGLISH("English")
+}
+
+fun String.containsArabic(): Boolean = any { ch ->
+    ch in '\u0600'..'\u06FF' || ch in '\u0750'..'\u077F' || ch in '\u08A0'..'\u08FF'
+}
+
 enum class AppTab(val label: String) {
     HOME("Home"),
     YEAR("Year"),
@@ -38,6 +48,14 @@ sealed interface ExplanationState {
     data class Error(val message: String) : ExplanationState
 }
 
+sealed interface QuizState {
+    data object Idle : QuizState
+    data object Loading : QuizState
+    data class Streaming(val text: String) : QuizState
+    data class Success(val text: String) : QuizState
+    data class Error(val message: String) : QuizState
+}
+
 sealed interface CoachReplyState {
     data object Idle : CoachReplyState
     data object Loading : CoachReplyState
@@ -53,6 +71,7 @@ data class FocusTimerState(
 
 data class StudyUiState(
     val activeTab: AppTab = AppTab.HOME,
+    val preferredLanguage: StudyLanguage = StudyLanguage.AUTO,
     val planMeta: StudyPlanMetaEntity? = null,
     val books: List<StudyBookEntity> = emptyList(),
     val tasks: List<StudyTaskEntity> = emptyList(),
@@ -63,6 +82,8 @@ data class StudyUiState(
     val pdfIngestionState: PdfIngestionState = PdfIngestionState.Idle,
     val selectedTask: StudyTaskEntity? = null,
     val explanationState: ExplanationState = ExplanationState.Idle,
+    val quizState: QuizState = QuizState.Idle,
+    val cachedQuizzes: Map<Long, String> = emptyMap(),
     val coachReplyState: CoachReplyState = CoachReplyState.Idle,
     val focusTimer: FocusTimerState = FocusTimerState(),
     val statusBanner: String? = null

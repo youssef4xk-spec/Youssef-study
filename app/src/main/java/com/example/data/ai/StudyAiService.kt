@@ -6,6 +6,7 @@ import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
 import com.example.data.pdf.SelectedPdfPayload
+import com.example.ui.StudyLanguage
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -185,6 +186,7 @@ class StudyAiService {
         goalNote: String,
         totalWeeks: Int,
         hoursPerWeek: Int,
+        language: StudyLanguage,
         existingMeta: StudyPlanMetaEntity?,
         existingBooks: List<StudyBookEntity>,
         existingTasks: List<StudyTaskEntity>,
@@ -241,6 +243,7 @@ class StudyAiService {
               * TERM_3: weeks ${term2End + 1} to $term3End
               * REVIEW: weeks ${term3End + 1} to $safeTotalWeeks (spaced repetition, mock exams, consolidation)
             - Target weekly study time: about $hoursPerWeek hours/week across all subjects.
+            - Language directive: ${languagePlanRule(language)}
 
             Generate 20 to 26 high-value, concrete study sessions covering real chapters/topics from the PDF in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
             Make sure every weekNumber is strictly within 1..$safeTotalWeeks and matches its assigned term.
@@ -367,12 +370,26 @@ class StudyAiService {
         )
     }
 
+    private fun languagePlanRule(language: StudyLanguage): String = when (language) {
+        StudyLanguage.ARABIC -> "Write yearTitle, strategySummary, bookTitle, subject, bookSummary, mergeNote, and every task title/chapterName/description in clear Modern Standard Arabic (العربية الفصحى المبسطة). Keep enum fields (term, taskType, priority, accentKey) in English."
+        StudyLanguage.ENGLISH -> "Write all text fields in clear English."
+        StudyLanguage.AUTO -> "Match the primary language of the attached PDF (if it is an Arabic textbook or Arabic matter, write all text fields in clear Modern Standard Arabic; otherwise write in English). Keep enum fields in English."
+    }
+
+    private fun languageTutorRule(language: StudyLanguage): String = when (language) {
+        StudyLanguage.ARABIC -> "Respond completely in clear, easy-to-understand Modern Standard Arabic (العربية الفصحى المبسطة)."
+        StudyLanguage.ENGLISH -> "Respond completely in clear English."
+        StudyLanguage.AUTO -> "Respond in the same language as the subject/book or student question (use clear Modern Standard Arabic for Arabic subjects or Arabic questions, and English otherwise)."
+    }
+
     suspend fun explainTaskStream(
         task: StudyTaskEntity,
+        language: StudyLanguage,
         onChunk: (String) -> Unit
     ): String {
         val prompt = """
             You are a clear, encouraging tutor inside "Youssef Study".
+            ${languageTutorRule(language)}
             Prepare a compact, practical study guide for this scheduled session:
             - Book: ${task.bookTitle} (${task.subject})
             - Chapter / Unit: ${task.chapterName}
@@ -380,11 +397,50 @@ class StudyAiService {
             - Goal: ${task.description}
             - Time budget: ${task.estimatedMinutes} minutes
 
-            Format cleanly with short plain-text headings:
-            1. Core Concepts (3–4 bullet points)
-            2. Step-by-Step Study Plan (how to spend the ${task.estimatedMinutes} min)
-            3. Quick Self-Check (3 concise questions with brief answers at the end)
-            Avoid markdown asterisks bloat; keep it crisp and easy to read on a phone.
+            Format cleanly with short plain-text headings (translated to Arabic if replying in Arabic):
+            1. Core Concepts / المفاهيم الأساسية (3–4 bullet points, crystal clear)
+            2. Simple Explanation / شرح مبسّط (with a helpful example)
+            3. Step-by-Step Study Plan / خطة المذاكرة (${task.estimatedMinutes} min)
+            4. Quick Recap / ملخص سريع
+            Avoid markdown asterisks bloat; keep it clean and easy to read on a phone.
+        """.trimIndent()
+
+        return runWithFallback(
+            primary = primaryCoachModel,
+            fallback = fallbackCoachModel
+        ) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+    }
+
+    suspend fun generateTaskQuizStream(
+        task: StudyTaskEntity,
+        language: StudyLanguage,
+        onChunk: (String) -> Unit
+    ): String {
+        val prompt = """
+            You are an expert exam writer inside "Youssef Study".
+            ${languageTutorRule(language)}
+            Create a focused 5-question practice quiz to help the student get full marks on this topic:
+            - Book: ${task.bookTitle} (${task.subject})
+            - Chapter / Unit: ${task.chapterName}
+            - Session: ${task.title}
+            - Focus Goal: ${task.description}
+
+            Structure cleanly (use Arabic labels if replying in Arabic):
+            - Questions 1 to 3: Multiple Choice (A, B, C, D or أ، ب، ج، د)
+            - Question 4: True / False with brief justification
+            - Question 5: Short Exam Question (full-mark style)
+            - At the bottom add a clearly separated Answer Key / نموذج الإجابة with short explanations for each question.
+            Avoid markdown asterisks bloat; keep spacing neat and easy to read on mobile.
         """.trimIndent()
 
         return runWithFallback(
@@ -405,6 +461,7 @@ class StudyAiService {
 
     suspend fun chatCoachStream(
         userMessage: String,
+        language: StudyLanguage,
         books: List<StudyBookEntity>,
         tasks: List<StudyTaskEntity>,
         recentMessages: List<CoachMessageEntity>,
@@ -427,6 +484,8 @@ class StudyAiService {
                 text(
                     """
                     System context for Youssef Study AI Coach:
+                    ${languageTutorRule(language)}
+                    You support both Arabic and English study subjects seamlessly, including explanations and quizzes.
                     Uploaded books:
                     $bookSummary
                     Progress: $completed / $total sessions completed.
@@ -439,7 +498,7 @@ class StudyAiService {
         )
         history.add(
             content("model") {
-                text("Got it! I have your books and study schedule in mind. How can I help you study right now?")
+                text("Got it! I have your books and study schedule in mind and can explain lessons or make quizzes in Arabic or English.")
             }
         )
 

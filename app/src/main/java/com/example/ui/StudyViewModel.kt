@@ -70,6 +70,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeFilter = filter) }
     }
 
+    fun setPreferredLanguage(language: StudyLanguage) {
+        _uiState.update { it.copy(preferredLanguage = language) }
+    }
+
     fun openAddPdfSheet() {
         _uiState.update {
             it.copy(
@@ -178,6 +182,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     goalNote = goalNote,
                     totalWeeks = totalWeeks,
                     hoursPerWeek = hoursPerWeek,
+                    language = _uiState.value.preferredLanguage,
                     existingMeta = existingMeta,
                     existingBooks = currentBooks,
                     existingTasks = existingTasks,
@@ -274,6 +279,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openTaskDetail(task: StudyTaskEntity) {
+        val cachedQuiz = _uiState.value.cachedQuizzes[task.id]
         _uiState.update {
             it.copy(
                 selectedTask = task,
@@ -281,6 +287,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     ExplanationState.Success(task.aiExplanation)
                 } else {
                     ExplanationState.Idle
+                },
+                quizState = if (!cachedQuiz.isNullOrBlank()) {
+                    QuizState.Success(cachedQuiz)
+                } else {
+                    QuizState.Idle
                 }
             )
         }
@@ -290,18 +301,20 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedTask = null,
-                explanationState = ExplanationState.Idle
+                explanationState = ExplanationState.Idle,
+                quizState = QuizState.Idle
             )
         }
     }
 
     fun explainSelectedTask() {
         val task = _uiState.value.selectedTask ?: return
+        val language = _uiState.value.preferredLanguage
         viewModelScope.launch {
             _uiState.update { it.copy(explanationState = ExplanationState.Loading) }
             try {
                 ensureFirebaseReady()
-                val result = aiService.explainTaskStream(task) { partial ->
+                val result = aiService.explainTaskStream(task, language) { partial ->
                     _uiState.update { it.copy(explanationState = ExplanationState.Streaming(partial)) }
                 }
                 if (result.isNotBlank()) {
@@ -330,6 +343,46 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun generateQuizForSelectedTask() {
+        val task = _uiState.value.selectedTask ?: return
+        val language = _uiState.value.preferredLanguage
+        viewModelScope.launch {
+            _uiState.update { it.copy(quizState = QuizState.Loading) }
+            try {
+                ensureFirebaseReady()
+                val result = aiService.generateTaskQuizStream(task, language) { partial ->
+                    _uiState.update { it.copy(quizState = QuizState.Streaming(partial)) }
+                }
+                if (result.isNotBlank()) {
+                    _uiState.update { current ->
+                        current.copy(
+                            quizState = QuizState.Success(result),
+                            cachedQuizzes = current.cachedQuizzes + (task.id to result)
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(quizState = QuizState.Error("Empty quiz response from AI.")) }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Task quiz timed out", e)
+                _uiState.update {
+                    it.copy(quizState = QuizState.Error("Quiz generation timed out. Please try again."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Task quiz failed", e)
+                _uiState.update {
+                    it.copy(
+                        quizState = QuizState.Error(
+                            e.localizedMessage ?: "Could not generate quiz."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun sendCoachMessage(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
@@ -341,6 +394,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val state = _uiState.value
                 val reply = aiService.chatCoachStream(
                     userMessage = clean,
+                    language = state.preferredLanguage,
                     books = state.books,
                     tasks = state.tasks,
                     recentMessages = state.coachMessages,
