@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.StudyAiService
+import com.example.data.ai.StudyMediaAndExamAi
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyDatabase
 import com.example.data.local.StudyPlanMetaEntity
@@ -28,6 +29,7 @@ private const val TAG = "StudyViewModel"
 class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StudyRepository(StudyDatabase.getInstance(application).studyDao())
     private val aiService = StudyAiService()
+    private val mediaExamAi = StudyMediaAndExamAi()
 
     private val _uiState = MutableStateFlow(StudyUiState())
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
@@ -279,7 +281,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openTaskDetail(task: StudyTaskEntity) {
-        val cachedQuiz = _uiState.value.cachedQuizzes[task.id]
+        val cachedPhoto = _uiState.value.cachedVisualPhotos[task.id]
+        val cachedLesson = _uiState.value.cachedLessons[task.id]
         _uiState.update {
             it.copy(
                 selectedTask = task,
@@ -288,10 +291,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     ExplanationState.Idle
                 },
-                quizState = if (!cachedQuiz.isNullOrBlank()) {
-                    QuizState.Success(cachedQuiz)
+                visualPhotoState = if (cachedPhoto != null) {
+                    VisualPhotoState.Success(cachedPhoto)
                 } else {
-                    QuizState.Idle
+                    VisualPhotoState.Idle
+                },
+                lessonPlayerState = if (cachedLesson != null) {
+                    LessonPlayerState.Ready(cachedLesson)
+                } else {
+                    LessonPlayerState.Idle
                 }
             )
         }
@@ -302,7 +310,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 selectedTask = null,
                 explanationState = ExplanationState.Idle,
-                quizState = QuizState.Idle
+                visualPhotoState = VisualPhotoState.Idle,
+                lessonPlayerState = LessonPlayerState.Idle
             )
         }
     }
@@ -343,44 +352,213 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun generateQuizForSelectedTask() {
+    fun generateVisualPhotoForSelectedTask() {
         val task = _uiState.value.selectedTask ?: return
         val language = _uiState.value.preferredLanguage
         viewModelScope.launch {
-            _uiState.update { it.copy(quizState = QuizState.Loading) }
+            _uiState.update { it.copy(visualPhotoState = VisualPhotoState.Loading) }
             try {
                 ensureFirebaseReady()
-                val result = aiService.generateTaskQuizStream(task, language) { partial ->
-                    _uiState.update { it.copy(quizState = QuizState.Streaming(partial)) }
-                }
-                if (result.isNotBlank()) {
-                    _uiState.update { current ->
-                        current.copy(
-                            quizState = QuizState.Success(result),
-                            cachedQuizzes = current.cachedQuizzes + (task.id to result)
-                        )
-                    }
-                } else {
-                    _uiState.update { it.copy(quizState = QuizState.Error("Empty quiz response from AI.")) }
+                val bitmap = mediaExamAi.generateVisualDiagramPhoto(task, language)
+                _uiState.update { current ->
+                    current.copy(
+                        visualPhotoState = VisualPhotoState.Success(bitmap),
+                        cachedVisualPhotos = current.cachedVisualPhotos + (task.id to bitmap)
+                    )
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Task quiz timed out", e)
+                Log.e(TAG, "Visual photo generation timed out", e)
                 _uiState.update {
-                    it.copy(quizState = QuizState.Error("Quiz generation timed out. Please try again."))
+                    it.copy(visualPhotoState = VisualPhotoState.Error("Photo generation timed out after 60 seconds. Please try again."))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Task quiz failed", e)
+                Log.e(TAG, "Visual photo generation failed", e)
                 _uiState.update {
                     it.copy(
-                        quizState = QuizState.Error(
-                            e.localizedMessage ?: "Could not generate quiz."
+                        visualPhotoState = VisualPhotoState.Error(
+                            e.localizedMessage ?: "AI illustration failed. Note: Gemini image generation requires the Firebase Blaze plan."
                         )
                     )
                 }
             }
         }
+    }
+
+    fun generateNarratedLessonForSelectedTask() {
+        val task = _uiState.value.selectedTask ?: return
+        val language = _uiState.value.preferredLanguage
+        viewModelScope.launch {
+            _uiState.update { it.copy(lessonPlayerState = LessonPlayerState.Loading) }
+            try {
+                ensureFirebaseReady()
+                val lesson = mediaExamAi.generateNarratedLesson(task, language)
+                _uiState.update { current ->
+                    current.copy(
+                        lessonPlayerState = LessonPlayerState.Ready(lesson),
+                        cachedLessons = current.cachedLessons + (task.id to lesson)
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Narrated lesson timed out", e)
+                _uiState.update {
+                    it.copy(lessonPlayerState = LessonPlayerState.Error("Lesson generation timed out. Please try again."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Narrated lesson failed", e)
+                _uiState.update {
+                    it.copy(
+                        lessonPlayerState = LessonPlayerState.Error(
+                            e.localizedMessage ?: "Could not create narrated lesson."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startExamForSelectedTask() {
+        val task = _uiState.value.selectedTask ?: return
+        val language = _uiState.value.preferredLanguage
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    examSheetState = ExamSheetState.Loading(
+                        if (language == StudyLanguage.ARABIC) "جاري إعداد امتحان تفاعلي..." else "Building interactive exam..."
+                    )
+                )
+            }
+            try {
+                ensureFirebaseReady()
+                val exam = mediaExamAi.generateExamForTask(task, language)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Active(exam)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Exam generation timed out", e)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error("Exam generation timed out. Please try again.")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Exam generation failed", e)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(e.localizedMessage ?: "Could not create exam.")) }
+            }
+        }
+    }
+
+    fun startMockExamFromBooks() {
+        val state = _uiState.value
+        val language = state.preferredLanguage
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    examSheetState = ExamSheetState.Loading(
+                        if (language == StudyLanguage.ARABIC) "جاري إعداد امتحان شامل..." else "Building full-plan mock exam..."
+                    )
+                )
+            }
+            try {
+                ensureFirebaseReady()
+                val exam = mediaExamAi.generateExamForBookSet(state.books, state.tasks, language)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Active(exam)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Mock exam timed out", e)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error("Mock exam timed out. Please try again.")) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Mock exam failed", e)
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(e.localizedMessage ?: "Could not create mock exam.")) }
+            }
+        }
+    }
+
+    fun selectExamMcqOption(questionId: Int, optionIndex: Int) {
+        _uiState.update { current ->
+            val active = current.examSheetState as? ExamSheetState.Active ?: return@update current
+            if (active.exam.isSubmitted) return@update current
+            val updated = active.exam.copy(
+                userAnswersMcq = active.exam.userAnswersMcq + (questionId to optionIndex)
+            )
+            current.copy(examSheetState = ExamSheetState.Active(updated))
+        }
+    }
+
+    fun updateExamEssayAnswer(questionId: Int, answerText: String) {
+        _uiState.update { current ->
+            val active = current.examSheetState as? ExamSheetState.Active ?: return@update current
+            if (active.exam.isSubmitted) return@update current
+            val updated = active.exam.copy(
+                userEssayAnswers = active.exam.userEssayAnswers + (questionId to answerText)
+            )
+            current.copy(examSheetState = ExamSheetState.Active(updated))
+        }
+    }
+
+    fun submitActiveExam() {
+        val active = _uiState.value.examSheetState as? ExamSheetState.Active ?: return
+        if (active.exam.isSubmitted) return
+        val examSnapshot = active.exam
+        _uiState.update {
+            it.copy(
+                examSheetState = ExamSheetState.Active(
+                    examSnapshot.copy(isSubmitted = true, isGrading = true, gradingError = null)
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                ensureFirebaseReady()
+                val grades = mediaExamAi.gradeEssayAnswers(examSnapshot, examSnapshot.userEssayAnswers)
+                _uiState.update { current ->
+                    val latest = current.examSheetState as? ExamSheetState.Active ?: return@update current
+                    current.copy(
+                        examSheetState = ExamSheetState.Active(
+                            latest.exam.copy(isGrading = false, essayGrades = grades)
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Essay grading failed", e)
+                _uiState.update { current ->
+                    val latest = current.examSheetState as? ExamSheetState.Active ?: return@update current
+                    current.copy(
+                        examSheetState = ExamSheetState.Active(
+                            latest.exam.copy(
+                                isGrading = false,
+                                gradingError = e.localizedMessage ?: "AI could not grade essay questions right now."
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun retakeActiveExam() {
+        _uiState.update { current ->
+            val active = current.examSheetState as? ExamSheetState.Active ?: return@update current
+            current.copy(
+                examSheetState = ExamSheetState.Active(
+                    active.exam.copy(
+                        userAnswersMcq = emptyMap(),
+                        userEssayAnswers = emptyMap(),
+                        isSubmitted = false,
+                        isGrading = false,
+                        essayGrades = emptyMap(),
+                        gradingError = null
+                    )
+                )
+            )
+        }
+    }
+
+    fun dismissExamSheet() {
+        _uiState.update { it.copy(examSheetState = ExamSheetState.Hidden) }
     }
 
     fun sendCoachMessage(prompt: String) {

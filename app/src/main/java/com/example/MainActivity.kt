@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.firebase.configureAppCheck
 import com.example.ui.AppTab
+import com.example.ui.ExamSheetState
 import com.example.ui.StudyViewModel
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassCard
@@ -52,6 +53,7 @@ import com.example.ui.screens.CoachFocusScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.YearPlanScreen
 import com.example.ui.sheets.AddPdfSheet
+import com.example.ui.sheets.InteractiveExamSheet
 import com.example.ui.sheets.TaskDetailSheet
 import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.IceWhite
@@ -114,6 +116,7 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                         state = state,
                         onAddPdfClick = viewModel::openAddPdfSheet,
                         onOpenYearPlan = { viewModel.selectTab(AppTab.YEAR) },
+                        onStartMockExam = viewModel::startMockExamFromBooks,
                         onToggleTask = viewModel::toggleTask,
                         onTaskClick = viewModel::openTaskDetail
                     )
@@ -215,12 +218,26 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                 task = task,
                 preferredLanguage = state.preferredLanguage,
                 explanationState = state.explanationState,
-                quizState = state.quizState,
+                visualPhotoState = state.visualPhotoState,
+                lessonPlayerState = state.lessonPlayerState,
                 onSelectLanguage = viewModel::setPreferredLanguage,
                 onDismiss = viewModel::dismissTaskDetail,
                 onToggleComplete = { viewModel.toggleTask(task) },
                 onExplainClick = viewModel::explainSelectedTask,
-                onQuizClick = viewModel::generateQuizForSelectedTask
+                onStartExamClick = viewModel::startExamForSelectedTask,
+                onGeneratePhotoClick = viewModel::generateVisualPhotoForSelectedTask,
+                onGenerateLessonClick = viewModel::generateNarratedLessonForSelectedTask
+            )
+        }
+
+        if (state.examSheetState !is ExamSheetState.Hidden) {
+            InteractiveExamSheet(
+                state = state.examSheetState,
+                onDismiss = viewModel::dismissExamSheet,
+                onSelectMcqOption = viewModel::selectExamMcqOption,
+                onUpdateEssayAnswer = viewModel::updateExamEssayAnswer,
+                onSubmitExam = viewModel::submitActiveExam,
+                onRetakeExam = viewModel::retakeActiveExam
             )
         }
     }

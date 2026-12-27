@@ -74,6 +74,7 @@ fun HomeScreen(
     state: StudyUiState,
     onAddPdfClick: () -> Unit,
     onOpenYearPlan: () -> Unit,
+    onStartMockExam: () -> Unit,
     onToggleTask: (StudyTaskEntity) -> Unit,
     onTaskClick: (StudyTaskEntity) -> Unit,
     modifier: Modifier = Modifier
@@ -131,7 +132,8 @@ fun HomeScreen(
                     ActiveHeroCard(
                         state = state,
                         onAddPdfClick = onAddPdfClick,
-                        onOpenYearPlan = onOpenYearPlan
+                        onOpenYearPlan = onOpenYearPlan,
+                        onStartMockExam = onStartMockExam
                     )
                 }
 
@@ -319,7 +321,8 @@ private fun FeatureGlassRow(
 private fun ActiveHeroCard(
     state: StudyUiState,
     onAddPdfClick: () -> Unit,
-    onOpenYearPlan: () -> Unit
+    onOpenYearPlan: () -> Unit,
+    onStartMockExam: () -> Unit
 ) {
     val percent = (state.overallProgress * 100).toInt()
     val totalHours = (state.totalMinutes / 60.0).let { String.format("%.1fh", it) }
@@ -406,14 +409,20 @@ private fun ActiveHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LiquidGlassButton(
-                        text = "Merge New PDF",
-                        icon = Icons.Rounded.AddCircleOutline,
-                        onClick = onAddPdfClick,
-                        testTag = "home_merge_pdf_button",
+                        text = "Take Exam",
+                        icon = Icons.Rounded.AutoAwesome,
+                        onClick = onStartMockExam,
+                        testTag = "home_mock_exam_button",
                         modifier = Modifier.weight(1f)
                     )
                     LiquidGlassSecondaryButton(
-                        text = "Timeline",
+                        text = "Add PDF",
+                        icon = Icons.Rounded.AddCircleOutline,
+                        onClick = onAddPdfClick,
+                        testTag = "home_merge_pdf_button"
+                    )
+                    LiquidGlassSecondaryButton(
+                        text = "Plan",
                         icon = Icons.Rounded.MenuBook,
                         onClick = onOpenYearPlan,
                         testTag = "home_timeline_button"

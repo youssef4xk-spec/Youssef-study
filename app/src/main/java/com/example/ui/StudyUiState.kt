@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.graphics.Bitmap
 import com.example.data.local.CoachMessageEntity
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
@@ -32,6 +33,69 @@ enum class TaskFilter(val label: String) {
     DONE("Done")
 }
 
+// --- Interactive Exam Models ---
+enum class ExamQuestionType { MCQ, TRUE_FALSE, ESSAY }
+
+data class ExamQuestion(
+    val id: Int,
+    val type: ExamQuestionType,
+    val prompt: String,
+    val options: List<String> = emptyList(),
+    val correctOptionIndex: Int = -1,
+    val rubricOrModelAnswer: String = "",
+    val explanation: String = "",
+    val maxPoints: Int = 2
+)
+
+data class EssayGradeResult(
+    val questionId: Int,
+    val score: Int,
+    val maxPoints: Int,
+    val feedback: String,
+    val modelAnswer: String
+)
+
+data class InteractiveExam(
+    val title: String,
+    val subject: String,
+    val isRtl: Boolean,
+    val questions: List<ExamQuestion>,
+    val userAnswersMcq: Map<Int, Int> = emptyMap(),
+    val userEssayAnswers: Map<Int, String> = emptyMap(),
+    val isSubmitted: Boolean = false,
+    val isGrading: Boolean = false,
+    val essayGrades: Map<Int, EssayGradeResult> = emptyMap(),
+    val gradingError: String? = null
+) {
+    val totalMaxPoints: Int get() = questions.sumOf { it.maxPoints }
+    val earnedPoints: Int
+        get() = questions.sumOf { q ->
+            when (q.type) {
+                ExamQuestionType.MCQ, ExamQuestionType.TRUE_FALSE -> {
+                    if (userAnswersMcq[q.id] == q.correctOptionIndex) q.maxPoints else 0
+                }
+                ExamQuestionType.ESSAY -> essayGrades[q.id]?.score ?: 0
+            }
+        }
+    val scorePercent: Float
+        get() = if (totalMaxPoints <= 0) 0f else earnedPoints.toFloat() / totalMaxPoints.toFloat()
+}
+
+// --- AI Narrated Storyboard Video Lesson Models ---
+data class LessonSlideScene(
+    val sceneNumber: Int,
+    val heading: String,
+    val keyPoint: String,
+    val narration: String,
+    val durationSeconds: Int
+)
+
+data class NarratedLesson(
+    val title: String,
+    val isRtl: Boolean,
+    val scenes: List<LessonSlideScene>
+)
+
 sealed interface PdfIngestionState {
     data object Idle : PdfIngestionState
     data class ReadingFile(val status: String) : PdfIngestionState
@@ -48,12 +112,25 @@ sealed interface ExplanationState {
     data class Error(val message: String) : ExplanationState
 }
 
-sealed interface QuizState {
-    data object Idle : QuizState
-    data object Loading : QuizState
-    data class Streaming(val text: String) : QuizState
-    data class Success(val text: String) : QuizState
-    data class Error(val message: String) : QuizState
+sealed interface VisualPhotoState {
+    data object Idle : VisualPhotoState
+    data object Loading : VisualPhotoState
+    data class Success(val bitmap: Bitmap) : VisualPhotoState
+    data class Error(val message: String) : VisualPhotoState
+}
+
+sealed interface LessonPlayerState {
+    data object Idle : LessonPlayerState
+    data object Loading : LessonPlayerState
+    data class Ready(val lesson: NarratedLesson) : LessonPlayerState
+    data class Error(val message: String) : LessonPlayerState
+}
+
+sealed interface ExamSheetState {
+    data object Hidden : ExamSheetState
+    data class Loading(val status: String) : ExamSheetState
+    data class Active(val exam: InteractiveExam) : ExamSheetState
+    data class Error(val message: String) : ExamSheetState
 }
 
 sealed interface CoachReplyState {
@@ -82,8 +159,11 @@ data class StudyUiState(
     val pdfIngestionState: PdfIngestionState = PdfIngestionState.Idle,
     val selectedTask: StudyTaskEntity? = null,
     val explanationState: ExplanationState = ExplanationState.Idle,
-    val quizState: QuizState = QuizState.Idle,
-    val cachedQuizzes: Map<Long, String> = emptyMap(),
+    val visualPhotoState: VisualPhotoState = VisualPhotoState.Idle,
+    val cachedVisualPhotos: Map<Long, Bitmap> = emptyMap(),
+    val lessonPlayerState: LessonPlayerState = LessonPlayerState.Idle,
+    val cachedLessons: Map<Long, NarratedLesson> = emptyMap(),
+    val examSheetState: ExamSheetState = ExamSheetState.Hidden,
     val coachReplyState: CoachReplyState = CoachReplyState.Idle,
     val focusTimer: FocusTimerState = FocusTimerState(),
     val statusBanner: String? = null
