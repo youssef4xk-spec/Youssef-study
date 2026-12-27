@@ -22,6 +22,10 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 var activeAppCheckProvider: String = "uninitialized"
     private set
 
+@Volatile
+var lastAppCheckRefreshError: String? = null
+    private set
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
@@ -98,17 +102,20 @@ suspend fun forceRefreshAppCheckToken(): Result<String> = suspendCancellableCoro
         val appCheck = FirebaseAppCheck.getInstance()
         appCheck.getAppCheckToken(true)
             .addOnSuccessListener { result ->
+                lastAppCheckRefreshError = null
                 if (cont.isActive) {
                     cont.resume(Result.success(result.token))
                 }
             }
             .addOnFailureListener { error ->
+                lastAppCheckRefreshError = error.localizedMessage ?: error.javaClass.simpleName
                 Log.w(TAG, "App Check force-refresh failed ($activeAppCheckProvider)", error)
                 if (cont.isActive) {
                     cont.resume(Result.failure(error))
                 }
             }
     } catch (e: Exception) {
+        lastAppCheckRefreshError = e.localizedMessage ?: e.javaClass.simpleName
         Log.w(TAG, "App Check force-refresh threw ($activeAppCheckProvider)", e)
         if (cont.isActive) {
             cont.resume(Result.failure(e))
@@ -125,10 +132,11 @@ fun formatAiErrorMessage(error: Throwable): String {
     if (!isAppCheckError(error)) {
         return error.localizedMessage ?: "Request failed. Please try again."
     }
+    val detail = lastAppCheckRefreshError?.takeIf { it.isNotBlank() }?.let { "\nDetail: $it" }.orEmpty()
     return when (activeAppCheckProvider) {
-        "debug-fallback" -> "App Check key (recaptcha_site_key) is missing in this APK build. Rebuild after ensuring firebase_applet_config.xml is in your GitHub repo."
-        "missing-recaptcha-key" -> "reCAPTCHA site key is missing in this release APK. Check firebase_applet_config.xml."
-        "recaptcha" -> "Firebase App Check token is invalid (provider: reCAPTCHA). Enable Automatic date & time, disable VPN/Private DNS, clear app cache, and check App Check in Firebase Console."
-        else -> "Firebase App Check token is invalid ($activeAppCheckProvider). Please check network/time settings and try again."
+        "debug-fallback" -> "App Check key (recaptcha_site_key) is missing in this APK build. Rebuild after ensuring firebase_applet_config.xml is in your GitHub repo.$detail"
+        "missing-recaptcha-key" -> "reCAPTCHA site key is missing in this release APK. Check firebase_applet_config.xml.$detail"
+        "recaptcha" -> "Firebase App Check token is invalid (provider: reCAPTCHA). Enable Automatic date & time, turn off VPN/Private DNS, clear app cache, or check App Check in Firebase Console.$detail"
+        else -> "Firebase App Check token is invalid ($activeAppCheckProvider). Check network/time settings and try again.$detail"
     }
 }
