@@ -155,7 +155,7 @@ data class StudyUiState(
     val coachMessages: List<CoachMessageEntity> = emptyList(),
     val activeFilter: TaskFilter = TaskFilter.ALL,
     val showAddPdfSheet: Boolean = false,
-    val selectedPdf: SelectedPdfPayload? = null,
+    val selectedPdfs: List<SelectedPdfPayload> = emptyList(),
     val pdfIngestionState: PdfIngestionState = PdfIngestionState.Idle,
     val selectedTask: StudyTaskEntity? = null,
     val explanationState: ExplanationState = ExplanationState.Idle,
@@ -169,6 +169,11 @@ data class StudyUiState(
     val statusBanner: String? = null
 ) {
     val hasPlan: Boolean get() = books.isNotEmpty()
+    val totalSelectedPdfBytes: Long get() = selectedPdfs.sumOf { it.fileSizeBytes }
+    val totalSelectedPdfPages: Int get() = selectedPdfs.sumOf { it.pageCount }
+    val hasOversizedPdf: Boolean get() = selectedPdfs.any { it.isTooLargeForInline }
+    val existingSubjects: List<String>
+        get() = books.map { it.subject.trim() }.filter { it.isNotEmpty() }.distinct()
     val completedCount: Int get() = tasks.count { it.isCompleted }
     val totalMinutes: Int get() = tasks.sumOf { it.estimatedMinutes }
     val completedMinutes: Int get() = tasks.filter { it.isCompleted }.sumOf { it.estimatedMinutes }

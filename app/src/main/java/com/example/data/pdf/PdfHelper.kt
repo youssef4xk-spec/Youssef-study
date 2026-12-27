@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 const val MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024 // Stay safely below 20MB Gemini inline limit
+const val MAX_TOTAL_INLINE_PDF_BYTES = 18 * 1024 * 1024 // Combined inline cap across all PDFs in one request
 
 data class SelectedPdfPayload(
     val fileName: String,

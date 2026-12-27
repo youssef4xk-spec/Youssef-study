@@ -8,6 +8,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 private const val TAG = "AppCheckInit"
 
@@ -15,6 +17,10 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+@Volatile
+var activeAppCheckProvider: String = "uninitialized"
+    private set
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -24,10 +30,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
         val firebaseApp = FirebaseApp.getApps(context).firstOrNull()
         if (firebaseApp == null) {
+            activeAppCheckProvider = "missing-firebase-app"
             Log.e(TAG, "FirebaseApp could not be initialized. Check google-services.json.")
             return
         }
 
+        val appCheck = FirebaseAppCheck.getInstance()
         val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
         if (BuildConfig.DEBUG && !debugToken.isNullOrEmpty()) {
             val prefs = context.getSharedPreferences(
@@ -40,9 +48,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 .commit()
             Log.d(TAG, "App Check debug secret configured successfully.")
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            appCheck.installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
+            appCheck.setTokenAutoRefreshEnabled(true)
+            activeAppCheckProvider = "debug-intent"
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
             return
         }
@@ -56,23 +66,69 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         if (resId != 0) {
             val siteKey = context.getString(resId)
             if (siteKey.isNotBlank() && siteKey != "recaptcha-site-key-pending-publish") {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                appCheck.installAppCheckProviderFactory(
                     RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                 )
+                appCheck.setTokenAutoRefreshEnabled(true)
+                activeAppCheckProvider = "recaptcha"
                 Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                 return
             }
         }
 
         if (BuildConfig.DEBUG) {
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            appCheck.installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
+            appCheck.setTokenAutoRefreshEnabled(true)
+            activeAppCheckProvider = "debug-fallback"
             Log.w(TAG, "No debug token extra or valid recaptcha_site_key found; fell back to DebugAppCheckProviderFactory.")
         } else {
+            activeAppCheckProvider = "missing-recaptcha-key"
             Log.e(TAG, "recaptcha_site_key resource missing or invalid.")
         }
     } catch (e: Exception) {
+        activeAppCheckProvider = "init-error"
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+suspend fun forceRefreshAppCheckToken(): Result<String> = suspendCancellableCoroutine { cont ->
+    try {
+        val appCheck = FirebaseAppCheck.getInstance()
+        appCheck.getAppCheckToken(true)
+            .addOnSuccessListener { result ->
+                if (cont.isActive) {
+                    cont.resume(Result.success(result.token))
+                }
+            }
+            .addOnFailureListener { error ->
+                Log.w(TAG, "App Check force-refresh failed ($activeAppCheckProvider)", error)
+                if (cont.isActive) {
+                    cont.resume(Result.failure(error))
+                }
+            }
+    } catch (e: Exception) {
+        Log.w(TAG, "App Check force-refresh threw ($activeAppCheckProvider)", e)
+        if (cont.isActive) {
+            cont.resume(Result.failure(e))
+        }
+    }
+}
+
+fun isAppCheckError(error: Throwable): Boolean {
+    val msg = error.message.orEmpty().lowercase()
+    return "app check" in msg || "appcheck" in msg || "attestation" in msg
+}
+
+fun formatAiErrorMessage(error: Throwable): String {
+    if (!isAppCheckError(error)) {
+        return error.localizedMessage ?: "Request failed. Please try again."
+    }
+    return when (activeAppCheckProvider) {
+        "debug-fallback" -> "App Check key (recaptcha_site_key) is missing in this APK build. Rebuild after ensuring firebase_applet_config.xml is in your GitHub repo."
+        "missing-recaptcha-key" -> "reCAPTCHA site key is missing in this release APK. Check firebase_applet_config.xml."
+        "recaptcha" -> "Firebase App Check token is invalid (provider: reCAPTCHA). Enable Automatic date & time, disable VPN/Private DNS, clear app cache, and check App Check in Firebase Console."
+        else -> "Firebase App Check token is invalid ($activeAppCheckProvider). Please check network/time settings and try again."
     }
 }

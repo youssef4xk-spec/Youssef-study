@@ -11,7 +11,9 @@ import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyDatabase
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
+import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
+import com.example.data.pdf.SelectedPdfPayload
 import com.example.data.repository.StudyRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -22,6 +24,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.example.firebase.forceRefreshAppCheckToken
+import com.example.firebase.formatAiErrorMessage
+import com.example.firebase.isAppCheckError
 import com.google.firebase.FirebaseApp
 
 private const val TAG = "StudyViewModel"
@@ -94,53 +99,81 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearSelectedPdf() {
+    fun clearSelectedPdfs() {
         _uiState.update {
             it.copy(
-                selectedPdf = null,
+                selectedPdfs = emptyList(),
                 pdfIngestionState = PdfIngestionState.Idle
             )
         }
+    }
+
+    fun removeSelectedPdf(pdf: SelectedPdfPayload) {
+        _uiState.update { current ->
+            val updated = current.selectedPdfs.filterNot { it == pdf }
+            val nextError = validateSelectedPdfs(updated)
+            current.copy(
+                selectedPdfs = updated,
+                pdfIngestionState = if (nextError != null) PdfIngestionState.Error(nextError) else PdfIngestionState.Idle
+            )
+        }
+    }
+
+    private fun validateSelectedPdfs(pdfs: List<SelectedPdfPayload>): String? {
+        if (pdfs.isEmpty()) return null
+        val oversized = pdfs.firstOrNull { it.isTooLargeForInline }
+        if (oversized != null) {
+            return "\"${oversized.fileName}\" exceeds 18 MB (${PdfHelper.formatFileSize(oversized.fileSizeBytes)}). Please remove it or use a compressed PDF."
+        }
+        val totalBytes = pdfs.sumOf { it.fileSizeBytes }
+        if (totalBytes > MAX_TOTAL_INLINE_PDF_BYTES) {
+            return "Combined size is ${PdfHelper.formatFileSize(totalBytes)}, over the 18 MB AI limit. Remove a PDF or add it in a second batch for this subject."
+        }
+        return null
     }
 
     fun dismissStatusBanner() {
         _uiState.update { it.copy(statusBanner = null) }
     }
 
-    fun onPdfPicked(uri: Uri) {
+    fun onPdfsPicked(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    pdfIngestionState = PdfIngestionState.ReadingFile("Inspecting PDF pages & size...")
-                )
-            }
             try {
-                val payload = PdfHelper.readPdf(getApplication(), uri)
-                if (payload.isTooLargeForInline) {
+                val updatedList = _uiState.value.selectedPdfs.toMutableList()
+                uris.forEachIndexed { index, uri ->
                     _uiState.update {
                         it.copy(
-                            selectedPdf = payload,
-                            pdfIngestionState = PdfIngestionState.Error(
-                                "This PDF is larger than 18 MB (${PdfHelper.formatFileSize(payload.fileSizeBytes)}). Please choose a compressed PDF or individual textbook volume."
+                            pdfIngestionState = PdfIngestionState.ReadingFile(
+                                if (uris.size == 1) "Inspecting PDF pages & size..."
+                                else "Inspecting PDF ${index + 1} of ${uris.size}..."
                             )
                         )
                     }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            selectedPdf = payload,
-                            pdfIngestionState = PdfIngestionState.Idle
-                        )
+                    val payload = PdfHelper.readPdf(getApplication(), uri)
+                    if (updatedList.none { it == payload }) {
+                        updatedList.add(payload)
                     }
+                }
+                val validationError = validateSelectedPdfs(updatedList)
+                _uiState.update {
+                    it.copy(
+                        selectedPdfs = updatedList,
+                        pdfIngestionState = if (validationError != null) {
+                            PdfIngestionState.Error(validationError)
+                        } else {
+                            PdfIngestionState.Idle
+                        }
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed reading PDF URI", e)
+                Log.e(TAG, "Failed reading PDF URI(s)", e)
                 _uiState.update {
                     it.copy(
                         pdfIngestionState = PdfIngestionState.Error(
-                            e.localizedMessage ?: "Unable to read the selected PDF file."
+                            e.localizedMessage ?: "Unable to read one or more selected PDF files."
                         )
                     )
                 }
@@ -154,22 +187,34 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         totalWeeks: Int,
         hoursPerWeek: Int
     ) {
-        val pdf = _uiState.value.selectedPdf
-        if (pdf == null || pdf.isTooLargeForInline) {
+        val pdfs = _uiState.value.selectedPdfs
+        if (pdfs.isEmpty()) {
             _uiState.update {
-                it.copy(pdfIngestionState = PdfIngestionState.Error("Please select a valid PDF under 18 MB first."))
+                it.copy(pdfIngestionState = PdfIngestionState.Error("Please select at least one PDF first."))
+            }
+            return
+        }
+        val validationError = validateSelectedPdfs(pdfs)
+        if (validationError != null) {
+            _uiState.update {
+                it.copy(pdfIngestionState = PdfIngestionState.Error(validationError))
             }
             return
         }
 
         val currentBooks = _uiState.value.books
         val isMerge = currentBooks.isNotEmpty()
+        val isMultiPdf = pdfs.size > 1
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     pdfIngestionState = PdfIngestionState.Generating(
-                        status = if (isMerge) "Reading new PDF & checking existing weeks..."
-                        else "Reading PDF chapters & building your year...",
+                        status = when {
+                            isMerge && isMultiPdf -> "Reading ${pdfs.size} PDFs & checking existing weeks..."
+                            isMerge -> "Reading new PDF & checking existing weeks..."
+                            isMultiPdf -> "Reading ${pdfs.size} PDFs & building your subject plan..."
+                            else -> "Reading PDF chapters & building your year..."
+                        },
                         isMerge = isMerge
                     )
                 )
@@ -178,27 +223,29 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 ensureFirebaseReady()
                 val existingMeta = _uiState.value.planMeta
                 val existingTasks = repository.getTasksSnapshot()
-                val generated = aiService.generateOrMergePlan(
-                    pdf = pdf,
-                    subjectHint = subjectHint,
-                    goalNote = goalNote,
-                    totalWeeks = totalWeeks,
-                    hoursPerWeek = hoursPerWeek,
-                    language = _uiState.value.preferredLanguage,
-                    existingMeta = existingMeta,
-                    existingBooks = currentBooks,
-                    existingTasks = existingTasks,
-                    onProgressText = { progressMsg ->
-                        _uiState.update {
-                            it.copy(
-                                pdfIngestionState = PdfIngestionState.Generating(
-                                    status = progressMsg,
-                                    isMerge = isMerge
+                val generated = runWithAppCheckRetry {
+                    aiService.generateOrMergePlan(
+                        pdfs = pdfs,
+                        subjectHint = subjectHint,
+                        goalNote = goalNote,
+                        totalWeeks = totalWeeks,
+                        hoursPerWeek = hoursPerWeek,
+                        language = _uiState.value.preferredLanguage,
+                        existingMeta = existingMeta,
+                        existingBooks = currentBooks,
+                        existingTasks = existingTasks,
+                        onProgressText = { progressMsg ->
+                            _uiState.update {
+                                it.copy(
+                                    pdfIngestionState = PdfIngestionState.Generating(
+                                        status = progressMsg,
+                                        isMerge = isMerge
+                                    )
                                 )
-                            )
+                            }
                         }
-                    }
-                )
+                    )
+                }
 
                 val meta = StudyPlanMetaEntity(
                     id = 1,
@@ -207,12 +254,17 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     totalWeeks = totalWeeks.coerceIn(12, 52),
                     targetHoursPerWeek = generated.targetHoursPerWeek
                 )
+                val storedFileName = if (pdfs.size == 1) {
+                    pdfs.first().fileName
+                } else {
+                    "${pdfs.first().fileName} (+${pdfs.size - 1} more)"
+                }
                 val book = StudyBookEntity(
                     title = generated.bookTitle,
                     subject = generated.subject,
-                    fileName = pdf.fileName,
-                    fileSizeBytes = pdf.fileSizeBytes,
-                    pageCount = pdf.pageCount,
+                    fileName = storedFileName,
+                    fileSizeBytes = pdfs.sumOf { it.fileSizeBytes },
+                    pageCount = pdfs.sumOf { it.pageCount },
                     summary = generated.bookSummary,
                     chapterCount = generated.chapterCount,
                     accentKey = generated.accentKey
@@ -226,7 +278,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
                 _uiState.update {
                     it.copy(
-                        selectedPdf = null,
+                        selectedPdfs = emptyList(),
                         showAddPdfSheet = false,
                         activeTab = if (isMerge) it.activeTab else AppTab.YEAR,
                         pdfIngestionState = PdfIngestionState.Success(
@@ -257,7 +309,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         pdfIngestionState = PdfIngestionState.Error(
-                            e.localizedMessage ?: "Failed to generate study plan from PDF."
+                            formatAiErrorMessage(e)
                         )
                     )
                 }
@@ -323,8 +375,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(explanationState = ExplanationState.Loading) }
             try {
                 ensureFirebaseReady()
-                val result = aiService.explainTaskStream(task, language) { partial ->
-                    _uiState.update { it.copy(explanationState = ExplanationState.Streaming(partial)) }
+                val result = runWithAppCheckRetry {
+                    aiService.explainTaskStream(task, language) { partial ->
+                        _uiState.update { it.copy(explanationState = ExplanationState.Streaming(partial)) }
+                    }
                 }
                 if (result.isNotBlank()) {
                     repository.saveTaskExplanation(task.id, result)
@@ -344,7 +398,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         explanationState = ExplanationState.Error(
-                            e.localizedMessage ?: "Could not generate explanation."
+                            formatAiErrorMessage(e)
                         )
                     )
                 }
@@ -359,7 +413,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(visualPhotoState = VisualPhotoState.Loading) }
             try {
                 ensureFirebaseReady()
-                val bitmap = mediaExamAi.generateVisualDiagramPhoto(task, language)
+                val bitmap = runWithAppCheckRetry {
+                    mediaExamAi.generateVisualDiagramPhoto(task, language)
+                }
                 _uiState.update { current ->
                     current.copy(
                         visualPhotoState = VisualPhotoState.Success(bitmap),
@@ -378,7 +434,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         visualPhotoState = VisualPhotoState.Error(
-                            e.localizedMessage ?: "AI illustration failed. Note: Gemini image generation requires the Firebase Blaze plan."
+                            if (isAppCheckError(e)) formatAiErrorMessage(e)
+                            else e.localizedMessage ?: "AI illustration failed. Note: Gemini image generation requires the Firebase Blaze plan."
                         )
                     )
                 }
@@ -393,7 +450,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(lessonPlayerState = LessonPlayerState.Loading) }
             try {
                 ensureFirebaseReady()
-                val lesson = mediaExamAi.generateNarratedLesson(task, language)
+                val lesson = runWithAppCheckRetry {
+                    mediaExamAi.generateNarratedLesson(task, language)
+                }
                 _uiState.update { current ->
                     current.copy(
                         lessonPlayerState = LessonPlayerState.Ready(lesson),
@@ -412,7 +471,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         lessonPlayerState = LessonPlayerState.Error(
-                            e.localizedMessage ?: "Could not create narrated lesson."
+                            formatAiErrorMessage(e)
                         )
                     )
                 }
@@ -433,7 +492,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 ensureFirebaseReady()
-                val exam = mediaExamAi.generateExamForTask(task, language)
+                val exam = runWithAppCheckRetry {
+                    mediaExamAi.generateExamForTask(task, language)
+                }
                 _uiState.update { it.copy(examSheetState = ExamSheetState.Active(exam)) }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Exam generation timed out", e)
@@ -442,7 +503,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Exam generation failed", e)
-                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(e.localizedMessage ?: "Could not create exam.")) }
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(formatAiErrorMessage(e))) }
             }
         }
     }
@@ -460,7 +521,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 ensureFirebaseReady()
-                val exam = mediaExamAi.generateExamForBookSet(state.books, state.tasks, language)
+                val exam = runWithAppCheckRetry {
+                    mediaExamAi.generateExamForBookSet(state.books, state.tasks, language)
+                }
                 _uiState.update { it.copy(examSheetState = ExamSheetState.Active(exam)) }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Mock exam timed out", e)
@@ -469,7 +532,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Mock exam failed", e)
-                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(e.localizedMessage ?: "Could not create mock exam.")) }
+                _uiState.update { it.copy(examSheetState = ExamSheetState.Error(formatAiErrorMessage(e))) }
             }
         }
     }
@@ -511,7 +574,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 ensureFirebaseReady()
-                val grades = mediaExamAi.gradeEssayAnswers(examSnapshot, examSnapshot.userEssayAnswers)
+                val grades = runWithAppCheckRetry {
+                    mediaExamAi.gradeEssayAnswers(examSnapshot, examSnapshot.userEssayAnswers)
+                }
                 _uiState.update { current ->
                     val latest = current.examSheetState as? ExamSheetState.Active ?: return@update current
                     current.copy(
@@ -530,7 +595,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         examSheetState = ExamSheetState.Active(
                             latest.exam.copy(
                                 isGrading = false,
-                                gradingError = e.localizedMessage ?: "AI could not grade essay questions right now."
+                                gradingError = formatAiErrorMessage(e)
                             )
                         )
                     )
@@ -570,16 +635,18 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 ensureFirebaseReady()
                 val state = _uiState.value
-                val reply = aiService.chatCoachStream(
-                    userMessage = clean,
-                    language = state.preferredLanguage,
-                    books = state.books,
-                    tasks = state.tasks,
-                    recentMessages = state.coachMessages,
-                    onChunk = { partial ->
-                        _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
-                    }
-                )
+                val reply = runWithAppCheckRetry {
+                    aiService.chatCoachStream(
+                        userMessage = clean,
+                        language = state.preferredLanguage,
+                        books = state.books,
+                        tasks = state.tasks,
+                        recentMessages = state.coachMessages,
+                        onChunk = { partial ->
+                            _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
+                        }
+                    )
+                }
                 if (reply.isNotBlank()) {
                     repository.addCoachMessage("model", reply)
                     _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
@@ -598,7 +665,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         coachReplyState = CoachReplyState.Error(
-                            e.localizedMessage ?: "Unable to reach AI coach right now."
+                            formatAiErrorMessage(e)
                         )
                     )
                 }
@@ -660,6 +727,19 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     isRunning = false
                 )
             )
+        }
+    }
+
+    private suspend fun <T> runWithAppCheckRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isAppCheckError(e)) throw e
+            Log.w(TAG, "App Check error detected; forcing token refresh and retrying once", e)
+            forceRefreshAppCheckToken()
+            block()
         }
     }
 

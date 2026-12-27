@@ -207,8 +207,9 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                 state = state,
                 onSelectLanguage = viewModel::setPreferredLanguage,
                 onDismiss = viewModel::dismissAddPdfSheet,
-                onPdfPicked = viewModel::onPdfPicked,
-                onClearPdf = viewModel::clearSelectedPdf,
+                onPdfsPicked = viewModel::onPdfsPicked,
+                onRemovePdf = viewModel::removeSelectedPdf,
+                onClearPdfs = viewModel::clearSelectedPdfs,
                 onGenerateClick = viewModel::generateOrMergeFromPdf
             )
         }

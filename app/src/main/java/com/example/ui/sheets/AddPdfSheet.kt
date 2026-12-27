@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -46,7 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
+import com.example.data.pdf.SelectedPdfPayload
 import com.example.ui.PdfIngestionState
 import com.example.ui.StudyLanguage
 import com.example.ui.StudyUiState
@@ -71,14 +75,22 @@ fun AddPdfSheet(
     state: StudyUiState,
     onSelectLanguage: (StudyLanguage) -> Unit,
     onDismiss: () -> Unit,
-    onPdfPicked: (android.net.Uri) -> Unit,
-    onClearPdf: () -> Unit,
+    onPdfsPicked: (List<android.net.Uri>) -> Unit,
+    onRemovePdf: (SelectedPdfPayload) -> Unit,
+    onClearPdfs: () -> Unit,
     onGenerateClick: (subjectHint: String, goalNote: String, totalWeeks: Int, hoursPerWeek: Int) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isMerge = state.hasPlan
     val isBusy = state.pdfIngestionState is PdfIngestionState.Generating ||
         state.pdfIngestionState is PdfIngestionState.ReadingFile
+
+    val pdfs = state.selectedPdfs
+    val totalBytes = state.totalSelectedPdfBytes
+    val totalPages = state.totalSelectedPdfPages
+    val isCombinedValid = pdfs.isNotEmpty() &&
+        !state.hasOversizedPdf &&
+        totalBytes <= MAX_TOTAL_INLINE_PDF_BYTES
 
     var subjectHint by remember { mutableStateOf("") }
     var goalNote by remember { mutableStateOf("") }
@@ -90,10 +102,10 @@ fun AddPdfSheet(
     }
 
     val pdfLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onPdfPicked(uri)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onPdfsPicked(uris)
         }
     }
 
@@ -137,15 +149,15 @@ fun AddPdfSheet(
                     )
                     Column {
                         Text(
-                            text = if (isMerge) "Merge New PDF Book" else "Create Full-Year Plan",
+                            text = if (isMerge) "Merge Subject PDFs" else "Create Full-Year Plan",
                             style = MaterialTheme.typography.headlineSmall,
                             color = IceWhite
                         )
                         Text(
                             text = if (isMerge) {
-                                "Adds to your existing ${state.books.size} book(s) without losing progress"
+                                "Adds 1 or more PDFs without losing progress"
                             } else {
-                                "Send any textbook PDF • No login needed"
+                                "Pick 1 or multiple PDFs for the same subject • No login"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary
@@ -164,9 +176,8 @@ fun AddPdfSheet(
                 }
             }
 
-            // Selected PDF preview or Picker trigger
-            val pdf = state.selectedPdf
-            if (pdf == null) {
+            // Multi-PDF Picker or Selected List
+            if (pdfs.isEmpty()) {
                 LiquidGlassCard(
                     cornerRadius = 24.dp,
                     accentTint = GlacierCyan,
@@ -184,115 +195,191 @@ fun AddPdfSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.UploadFile,
-                            contentDescription = "Choose PDF",
+                            contentDescription = "Choose PDFs",
                             tint = GlacierCyan,
                             modifier = Modifier.size(34.dp)
                         )
                         Text(
-                            text = "Tap to choose a study book PDF",
+                            text = "Tap to choose 1 or more PDFs",
                             style = MaterialTheme.typography.titleMedium,
                             color = IceWhite
                         )
                         Text(
-                            text = "Up to 18 MB • Read directly with Gemini AI",
+                            text = "Long-press files to multi-select for the same subject • Up to 18 MB total",
                             style = MaterialTheme.typography.labelSmall,
                             color = MistSecondary
                         )
                     }
                 }
             } else {
-                LiquidGlassCard(
-                    cornerRadius = 22.dp,
-                    accentTint = if (pdf.isTooLargeForInline) CoralRose else AuroraMint,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    (if (pdf.isTooLargeForInline) CoralRose else AuroraMint).copy(alpha = 0.2f)
-                                )
-                                .border(
-                                    1.dp,
-                                    (if (pdf.isTooLargeForInline) CoralRose else AuroraMint).copy(alpha = 0.5f),
-                                    RoundedCornerShape(12.dp)
-                                ),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PictureAsPdf,
-                                contentDescription = null,
-                                tint = if (pdf.isTooLargeForInline) CoralRose else AuroraMint
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pdf.fileName,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = IceWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            GlassBadge(
+                                text = "${pdfs.size} PDF${if (pdfs.size > 1) "S" else ""} SELECTED",
+                                accent = if (isCombinedValid) AuroraMint else CoralRose
                             )
                             Text(
                                 text = buildString {
-                                    append(PdfHelper.formatFileSize(pdf.fileSizeBytes))
-                                    if (pdf.pageCount > 0) append(" • ${pdf.pageCount} pages")
+                                    append("${PdfHelper.formatFileSize(totalBytes)} / 18 MB")
+                                    if (totalPages > 0) append(" • $totalPages p.")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MistSecondary
+                                color = if (isCombinedValid) MistSecondary else CoralRose
                             )
                         }
-                        if (!isBusy) {
+                        if (!isBusy && pdfs.size > 1) {
                             LiquidGlassChip(
-                                label = "Change",
+                                label = "Clear all",
                                 selected = false,
-                                onClick = {
-                                    onClearPdf()
-                                    pdfLauncher.launch(arrayOf("application/pdf"))
+                                accent = CoralRose,
+                                onClick = onClearPdfs
+                            )
+                        }
+                    }
+
+                    pdfs.forEachIndexed { index, pdf ->
+                        val itemAccent = if (pdf.isTooLargeForInline) CoralRose else AuroraMint
+                        LiquidGlassCard(
+                            cornerRadius = 20.dp,
+                            accentTint = itemAccent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("selected_pdf_item_$index")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(itemAccent.copy(alpha = 0.2f))
+                                        .border(
+                                            1.dp,
+                                            itemAccent.copy(alpha = 0.5f),
+                                            RoundedCornerShape(12.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureAsPdf,
+                                        contentDescription = null,
+                                        tint = itemAccent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pdf.fileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = IceWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(PdfHelper.formatFileSize(pdf.fileSizeBytes))
+                                            if (pdf.pageCount > 0) append(" • ${pdf.pageCount} pages")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MistSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { if (!isBusy) onRemovePdf(pdf) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("remove_pdf_button_$index")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Remove ${pdf.fileName}",
+                                        tint = MistSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isBusy) {
+                        LiquidGlassSecondaryButton(
+                            text = "Add More PDFs for This Subject",
+                            icon = Icons.Rounded.Add,
+                            onClick = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                            testTag = "add_more_pdfs_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            // Optional Subject & Goal inputs
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = subjectHint,
+                    onValueChange = { subjectHint = it },
+                    enabled = !isBusy,
+                    label = { Text("Subject (optional)", color = MistSecondary) },
+                    placeholder = { Text("e.g. Math, Physics, اللغة العربية", color = SlateMuted) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = IceWhite,
+                        unfocusedTextColor = IceWhite,
+                        focusedBorderColor = GlacierCyan,
+                        unfocusedBorderColor = GlassRimMid,
+                        focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                        unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
+                        cursorColor = GlacierCyan
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("subject_hint_input")
+                )
+
+                if (state.existingSubjects.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Existing:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted
+                        )
+                        state.existingSubjects.forEach { subj ->
+                            LiquidGlassChip(
+                                label = subj,
+                                selected = subjectHint.equals(subj, ignoreCase = true),
+                                accent = PeriwinkleIris,
+                                onClick = { if (!isBusy) subjectHint = subj }
                             )
                         }
                     }
                 }
             }
 
-            // Optional Subject & Goal inputs
-            OutlinedTextField(
-                value = subjectHint,
-                onValueChange = { subjectHint = it },
-                enabled = !isBusy,
-                label = { Text("Subject (optional)", color = MistSecondary) },
-                placeholder = { Text("e.g. Organic Chemistry, Math, History", color = SlateMuted) },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = IceWhite,
-                    unfocusedTextColor = IceWhite,
-                    focusedBorderColor = GlacierCyan,
-                    unfocusedBorderColor = GlassRimMid,
-                    focusedContainerColor = Color.White.copy(alpha = 0.06f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
-                    cursorColor = GlacierCyan
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("subject_hint_input")
-            )
-
             OutlinedTextField(
                 value = goalNote,
                 onValueChange = { goalNote = it },
                 enabled = !isBusy,
                 label = { Text("Study Goal (optional)", color = MistSecondary) },
-                placeholder = { Text("e.g. Extra exam practice & weekly reviews", color = SlateMuted) },
+                placeholder = { Text("e.g. Combine textbook & exercises for full marks", color = SlateMuted) },
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -391,17 +478,19 @@ fun AddPdfSheet(
             LiquidGlassButton(
                 text = when {
                     isBusy -> if (isMerge) "Merging with AI..." else "Building Year Plan..."
+                    isMerge && pdfs.size > 1 -> "Add ${pdfs.size} PDFs to Year Plan"
                     isMerge -> "Add to My Year Plan"
+                    pdfs.size > 1 -> "Build Plan from ${pdfs.size} PDFs"
                     else -> "Generate Full-Year Plan"
                 },
                 icon = if (isMerge) Icons.Rounded.LibraryAdd else Icons.Rounded.AutoAwesome,
-                enabled = !isBusy && pdf != null && !pdf.isTooLargeForInline,
+                enabled = !isBusy && isCombinedValid,
                 onClick = { onGenerateClick(subjectHint, goalNote, totalWeeks, hoursPerWeek) },
                 testTag = "generate_plan_button",
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (pdf == null) {
+            if (pdfs.isEmpty()) {
                 LiquidGlassSecondaryButton(
                     text = "Browse PDFs",
                     icon = Icons.Rounded.UploadFile,

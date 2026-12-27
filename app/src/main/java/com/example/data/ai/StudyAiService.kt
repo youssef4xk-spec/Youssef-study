@@ -162,13 +162,15 @@ class StudyAiService {
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -177,11 +179,11 @@ class StudyAiService {
             }
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(fallbackTimeoutMs) { block(fallback) }
     }
 
     suspend fun generateOrMergePlan(
-        pdf: SelectedPdfPayload,
+        pdfs: List<SelectedPdfPayload>,
         subjectHint: String,
         goalNote: String,
         totalWeeks: Int,
@@ -192,11 +194,14 @@ class StudyAiService {
         existingTasks: List<StudyTaskEntity>,
         onProgressText: (String) -> Unit
     ): GeneratedBookPlan {
+        require(pdfs.isNotEmpty()) { "At least one PDF is required." }
+        val isMultiPdf = pdfs.size > 1
         val isMerge = existingBooks.isNotEmpty()
         val safeTotalWeeks = totalWeeks.coerceIn(12, 52)
         val term1End = (safeTotalWeeks * 0.34).toInt().coerceAtLeast(1)
         val term2End = (safeTotalWeeks * 0.68).toInt().coerceAtLeast(term1End + 1)
         val term3End = (safeTotalWeeks * 0.89).toInt().coerceAtLeast(term2End + 1)
+        val totalPages = pdfs.sumOf { it.pageCount }
 
         val existingContext = if (isMerge) {
             val booksList = existingBooks.joinToString("\n") {
@@ -210,33 +215,53 @@ class StudyAiService {
                 .take(8)
                 .joinToString { "W${it.key}(${it.value})" }
             """
-            MODE: MERGE NEW BOOK INTO EXISTING FULL-YEAR PLAN.
+            MODE: MERGE NEW ${if (isMultiPdf) "MULTI-PDF SUBJECT PACK (${pdfs.size} files)" else "BOOK"} INTO EXISTING FULL-YEAR PLAN.
             Current plan title: "${existingMeta?.yearTitle ?: "My Study Year"}"
             Existing books already in plan (do NOT duplicate or remove them):
             $booksList
             Existing term session counts: $loadByTerm
             Currently busiest weeks: ${busierWeeks.ifBlank { "None" }}
-            Pick an accentKey not heavily used by existing books if possible.
-            Blend the NEW book's chapters smoothly across all $safeTotalWeeks weeks while respecting existing workload.
+            If the optional subject hint matches an existing subject, reuse that exact subject name and complement existing topics smoothly.
+            Otherwise pick an accentKey not heavily used by existing books if possible.
+            Blend the NEW ${if (isMultiPdf) "PDFs' chapters and exercises" else "book's chapters"} smoothly across all $safeTotalWeeks weeks while respecting existing workload.
             Keep the yearTitle cohesive with ALL subjects combined.
             """.trimIndent()
         } else {
             """
             MODE: CREATE NEW FULL-YEAR STUDY PLAN.
-            This is the student's first textbook PDF. Build a motivating, balanced full-year schedule covering all $safeTotalWeeks weeks.
+            This is the student's first ${if (isMultiPdf) "subject bundle (${pdfs.size} PDFs for the same subject)" else "textbook PDF"}. Build a motivating, balanced full-year schedule covering all $safeTotalWeeks weeks.
             """.trimIndent()
         }
 
+        val filesManifest = pdfs.mapIndexed { index, payload ->
+            val pagesLabel = if (payload.pageCount > 0) "${payload.pageCount} pages" else "unknown pages"
+            "  ${index + 1}. ${payload.fileName} ($pagesLabel)"
+        }.joinToString("\n")
+
+        val multiPdfRule = if (isMultiPdf) {
+            """
+            IMPORTANT MULTI-PDF RULE:
+            All ${pdfs.size} attached PDFs belong to the SAME academic subject.
+            Combine them into ONE unified, well-ordered study roadmap for this subject (do not create duplicate sessions for the same topic across files; pair textbook explanations with workbook/assessment practice sessions where appropriate, and mention the relevant volume/file in chapterName when helpful).
+            """.trimIndent()
+        } else {
+            ""
+        }
+
+        val sessionRange = if (isMultiPdf) "22 to 32" else "20 to 26"
+
         val promptInstructions = """
             You are an expert academic strategist inside the "Youssef Study" app.
-            Analyze the attached textbook PDF carefully (table of contents, units, chapters, key topics, exercises).
+            Analyze ${if (isMultiPdf) "ALL ${pdfs.size} attached PDF files for the same subject" else "the attached textbook PDF"} carefully (table of contents, units, chapters, key topics, exercises, assessments).
             $existingContext
+            $multiPdfRule
 
             Student preferences:
-            - Uploaded file name: ${pdf.fileName}
-            - Page count: ${if (pdf.pageCount > 0) "${pdf.pageCount} pages" else "Unknown"}
-            - Optional subject hint: ${subjectHint.ifBlank { "Infer from PDF" }}
-            - Optional focus goal: ${goalNote.ifBlank { "Master the full textbook comfortably before final exams" }}
+            - Uploaded file(s) (${pdfs.size} total):
+            $filesManifest
+            - Combined page count: ${if (totalPages > 0) "$totalPages pages" else "Unknown"}
+            - Optional subject hint: ${subjectHint.ifBlank { "Infer from PDFs" }}
+            - Optional focus goal: ${goalNote.ifBlank { "Master the full subject comfortably before final exams" }}
             - Academic year length: $safeTotalWeeks weeks
               * TERM_1: weeks 1 to $term1End
               * TERM_2: weeks ${term1End + 1} to $term2End
@@ -245,21 +270,29 @@ class StudyAiService {
             - Target weekly study time: about $hoursPerWeek hours/week across all subjects.
             - Language directive: ${languagePlanRule(language)}
 
-            Generate 20 to 26 high-value, concrete study sessions covering real chapters/topics from the PDF in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
+            Generate $sessionRange high-value, concrete study sessions covering real chapters/topics across ${if (isMultiPdf) "all attached PDFs" else "the PDF"} in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
             Make sure every weekNumber is strictly within 1..$safeTotalWeeks and matches its assigned term.
             Keep titles sharp and scannable (4 to 7 words).
         """.trimIndent()
 
         val requestContent: Content = content {
-            pdf.pdfBytes?.let { bytes ->
-                inlineData(bytes, "application/pdf")
+            pdfs.forEachIndexed { index, payload ->
+                payload.pdfBytes?.let { bytes ->
+                    text("Attached PDF ${index + 1} of ${pdfs.size}: ${payload.fileName}")
+                    inlineData(bytes, "application/pdf")
+                }
             }
             text(promptInstructions)
         }
 
+        val primaryTimeout = if (isMultiPdf) 45_000L else PRIMARY_TIMEOUT_MS
+        val fallbackTimeout = if (isMultiPdf) 55_000L else FALLBACK_TIMEOUT_MS
+
         val jsonText = runWithFallback(
             primary = primaryPlanModel,
-            fallback = fallbackPlanModel
+            fallback = fallbackPlanModel,
+            primaryTimeoutMs = primaryTimeout,
+            fallbackTimeoutMs = fallbackTimeout
         ) { model ->
             val buffer = StringBuilder()
             var receivedChars = 0
@@ -270,8 +303,12 @@ class StudyAiService {
                     receivedChars += delta.length
                     if (receivedChars == delta.length) {
                         onProgressText(
-                            if (isMerge) "Balancing new chapters into your year plan..."
-                            else "Structuring Term 1–3 & exam review..."
+                            when {
+                                isMerge && isMultiPdf -> "Combining ${pdfs.size} PDFs into your year plan..."
+                                isMerge -> "Balancing new chapters into your year plan..."
+                                isMultiPdf -> "Combining ${pdfs.size} PDFs for this subject..."
+                                else -> "Structuring Term 1–3 & exam review..."
+                            }
                         )
                     }
                 }
@@ -280,19 +317,26 @@ class StudyAiService {
         }
 
         if (jsonText.isBlank()) {
-            throw IllegalStateException("AI returned an empty study plan. Please try another PDF or try again.")
+            throw IllegalStateException("AI returned an empty study plan. Please try again.")
         }
 
-        return parseGeneratedPlan(jsonText, pdf, safeTotalWeeks, hoursPerWeek, existingBooks)
+        return parseGeneratedPlan(jsonText, pdfs, subjectHint, safeTotalWeeks, hoursPerWeek, existingBooks)
     }
 
     private fun parseGeneratedPlan(
         jsonString: String,
-        pdf: SelectedPdfPayload,
+        pdfs: List<SelectedPdfPayload>,
+        subjectHint: String,
         totalWeeks: Int,
         fallbackHours: Int,
         existingBooks: List<StudyBookEntity>
     ): GeneratedBookPlan {
+        val primaryPdf = pdfs.first()
+        val combinedLabel = if (pdfs.size == 1) {
+            primaryPdf.fileName
+        } else {
+            "${pdfs.size} PDFs: ${primaryPdf.fileName.removeSuffix(".pdf").removeSuffix(".PDF")}"
+        }
         val json = JSONObject(jsonString)
         val paletteOrder = listOf("cyan", "indigo", "mint", "iris", "amber", "rose")
         val defaultAccent = paletteOrder[existingBooks.size % paletteOrder.size]
@@ -302,10 +346,16 @@ class StudyAiService {
             .ifBlank { "Balanced progression across terms with spaced exam review." }
         val targetHours = json.optInt("targetHoursPerWeek", fallbackHours).coerceIn(2, 60)
         val bookTitle = json.optString("bookTitle")
-            .ifBlank { pdf.fileName.removeSuffix(".pdf").removeSuffix(".PDF").replace('_', ' ') }
-        val subject = json.optString("subject").ifBlank { "General Studies" }
+            .ifBlank {
+                if (pdfs.size > 1 && subjectHint.isNotBlank()) {
+                    "$subjectHint (${pdfs.size} PDFs)"
+                } else {
+                    primaryPdf.fileName.removeSuffix(".pdf").removeSuffix(".PDF").replace('_', ' ')
+                }
+            }
+        val subject = json.optString("subject").ifBlank { subjectHint.ifBlank { "General Studies" } }
         val bookSummary = json.optString("bookSummary")
-            .ifBlank { "Structured full-year study roadmap derived from ${pdf.fileName}." }
+            .ifBlank { "Structured full-year study roadmap derived from $combinedLabel." }
         val chapterCount = json.optInt("chapterCount", 10).coerceAtLeast(1)
         val accentKey = json.optString("accentKey").takeIf { it in paletteOrder } ?: defaultAccent
         val mergeNote = json.optString("mergeNote")
