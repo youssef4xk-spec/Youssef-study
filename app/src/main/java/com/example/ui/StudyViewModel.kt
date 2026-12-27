@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.google.firebase.FirebaseApp
 
 private const val TAG = "StudyViewModel"
 
@@ -168,6 +169,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             try {
+                ensureFirebaseReady()
                 val existingMeta = _uiState.value.planMeta
                 val existingTasks = repository.getTasksSnapshot()
                 val generated = aiService.generateOrMergePlan(
@@ -298,6 +300,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(explanationState = ExplanationState.Loading) }
             try {
+                ensureFirebaseReady()
                 val result = aiService.explainTaskStream(task) { partial ->
                     _uiState.update { it.copy(explanationState = ExplanationState.Streaming(partial)) }
                 }
@@ -334,6 +337,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             repository.addCoachMessage("user", clean)
             _uiState.update { it.copy(coachReplyState = CoachReplyState.Loading) }
             try {
+                ensureFirebaseReady()
                 val state = _uiState.value
                 val reply = aiService.chatCoachStream(
                     userMessage = clean,
@@ -424,6 +428,18 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     isRunning = false
                 )
             )
+        }
+    }
+
+    private fun ensureFirebaseReady() {
+        val appContext = getApplication<Application>()
+        if (FirebaseApp.getApps(appContext).isEmpty()) {
+            val initialized = FirebaseApp.initializeApp(appContext)
+            if (initialized == null) {
+                throw IllegalStateException(
+                    "Firebase config (google-services.json) is missing in this APK build. Add app/google-services.json to your GitHub repo and rebuild the APK."
+                )
+            }
         }
     }
 

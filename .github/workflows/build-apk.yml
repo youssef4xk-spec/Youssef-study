@@ -36,6 +36,22 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ensure Firebase config is present
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing! Add it to app/google-services.json or as the GOOGLE_SERVICES_JSON repository secret."
+            exit 1
+          fi
+          grep -q "com.aistudio.luminaplan.vqxrnm" app/google-services.json || {
+            echo "::error::app/google-services.json does not contain package com.aistudio.luminaplan.vqxrnm"
+            exit 1
+          }
+
       - name: Prepare debug signing keystore
         run: |
           if [ ! -f debug.keystore ]; then
@@ -58,6 +74,10 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug --no-daemon --stacktrace -Pandroid.builder.sdkDownload=true
+          grep -q "google_app_id" app/build/generated/res/processDebugGoogleServices/values/values.xml || {
+            echo "::error::Firebase resources (google_app_id) were not generated into the APK!"
+            exit 1
+          }
           cp app/build/outputs/apk/debug/app-debug.apk Youssef-Study.apk
 
       - name: Upload APK to Actions Artifacts
