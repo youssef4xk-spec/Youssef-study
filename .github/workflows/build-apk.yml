@@ -2,17 +2,14 @@ name: Build Youssef Study APK
 
 on:
   push:
-    branches:
-      - main
-      - master
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
-    name: Build Debug APK
+    name: Build APK
     runs-on: ubuntu-latest
 
     steps:
@@ -55,13 +52,25 @@ jobs:
       - name: Build Youssef Study APK
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace -Pandroid.builder.sdkDownload=true
           cp app/build/outputs/apk/debug/app-debug.apk Youssef-Study.apk
 
-      - name: Upload installable APK artifact
+      - name: Upload APK to Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Youssef-Study-APK
           path: Youssef-Study.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish APK to Releases page
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Youssef Study APK (Latest)
+          body: Download **Youssef-Study.apk** below and tap it on your Android phone to install.
+          files: Youssef-Study.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
