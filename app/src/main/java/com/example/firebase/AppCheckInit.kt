@@ -26,6 +26,11 @@ var activeAppCheckProvider: String = "uninitialized"
 var lastAppCheckRefreshError: String? = null
     private set
 
+@Volatile
+private var lastForceRefreshAttemptMs: Long = 0L
+
+private const val FORCE_REFRESH_COOLDOWN_MS = 2 * 60 * 1000L
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
@@ -97,28 +102,44 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-suspend fun forceRefreshAppCheckToken(): Result<String> = suspendCancellableCoroutine { cont ->
-    try {
-        val appCheck = FirebaseAppCheck.getInstance()
-        appCheck.getAppCheckToken(true)
-            .addOnSuccessListener { result ->
-                lastAppCheckRefreshError = null
-                if (cont.isActive) {
-                    cont.resume(Result.success(result.token))
+fun isRateLimitedAppCheckError(text: String?): Boolean {
+    val msg = text.orEmpty().lowercase()
+    return "too many attempts" in msg || "throttle" in msg || "rate limit" in msg || "429" in msg
+}
+
+suspend fun forceRefreshAppCheckToken(): Result<String> {
+    val now = System.currentTimeMillis()
+    val previousError = lastAppCheckRefreshError
+    if (isRateLimitedAppCheckError(previousError) && (now - lastForceRefreshAttemptMs) < FORCE_REFRESH_COOLDOWN_MS) {
+        return Result.failure(IllegalStateException(previousError ?: "Too many attempts."))
+    }
+    if (lastForceRefreshAttemptMs != 0L && (now - lastForceRefreshAttemptMs) < FORCE_REFRESH_COOLDOWN_MS) {
+        return Result.failure(IllegalStateException("App Check cooldown active."))
+    }
+    lastForceRefreshAttemptMs = now
+    return suspendCancellableCoroutine { cont ->
+        try {
+            val appCheck = FirebaseAppCheck.getInstance()
+            appCheck.getAppCheckToken(true)
+                .addOnSuccessListener { result ->
+                    lastAppCheckRefreshError = null
+                    if (cont.isActive) {
+                        cont.resume(Result.success(result.token))
+                    }
                 }
-            }
-            .addOnFailureListener { error ->
-                lastAppCheckRefreshError = error.localizedMessage ?: error.javaClass.simpleName
-                Log.w(TAG, "App Check force-refresh failed ($activeAppCheckProvider)", error)
-                if (cont.isActive) {
-                    cont.resume(Result.failure(error))
+                .addOnFailureListener { error ->
+                    lastAppCheckRefreshError = error.localizedMessage ?: error.javaClass.simpleName
+                    Log.w(TAG, "App Check force-refresh failed ($activeAppCheckProvider)", error)
+                    if (cont.isActive) {
+                        cont.resume(Result.failure(error))
+                    }
                 }
+        } catch (e: Exception) {
+            lastAppCheckRefreshError = e.localizedMessage ?: e.javaClass.simpleName
+            Log.w(TAG, "App Check force-refresh threw ($activeAppCheckProvider)", e)
+            if (cont.isActive) {
+                cont.resume(Result.failure(e))
             }
-    } catch (e: Exception) {
-        lastAppCheckRefreshError = e.localizedMessage ?: e.javaClass.simpleName
-        Log.w(TAG, "App Check force-refresh threw ($activeAppCheckProvider)", e)
-        if (cont.isActive) {
-            cont.resume(Result.failure(e))
         }
     }
 }
@@ -133,6 +154,9 @@ fun formatAiErrorMessage(error: Throwable): String {
         return error.localizedMessage ?: "Request failed. Please try again."
     }
     val detail = lastAppCheckRefreshError?.takeIf { it.isNotBlank() }?.let { "\nDetail: $it" }.orEmpty()
+    if (isRateLimitedAppCheckError(error.message) || isRateLimitedAppCheckError(lastAppCheckRefreshError)) {
+        return "App Check temporarily paused (Too many attempts). Wait a bit without retrying repeatedly, or add a debug token for your tablet in Firebase Console → App Check.$detail"
+    }
     return when (activeAppCheckProvider) {
         "debug-fallback" -> "App Check key (recaptcha_site_key) is missing in this APK build. Rebuild after ensuring firebase_applet_config.xml is in your GitHub repo.$detail"
         "missing-recaptcha-key" -> "reCAPTCHA site key is missing in this release APK. Check firebase_applet_config.xml.$detail"

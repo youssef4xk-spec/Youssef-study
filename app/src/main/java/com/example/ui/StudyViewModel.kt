@@ -737,8 +737,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             throw e
         } catch (e: Exception) {
             if (!isAppCheckError(e)) throw e
-            Log.w(TAG, "App Check error detected; forcing token refresh and retrying once", e)
-            forceRefreshAppCheckToken()
+            Log.w(TAG, "App Check error detected; attempting guarded token refresh", e)
+            val refreshResult = forceRefreshAppCheckToken()
+            if (refreshResult.isFailure) {
+                throw e
+            }
             block()
         }
     }
