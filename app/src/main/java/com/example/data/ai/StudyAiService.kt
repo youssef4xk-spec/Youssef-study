@@ -27,8 +27,12 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "StudyAiService"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 45_000L
+private const val FALLBACK_TIMEOUT_MS = 60_000L
+private const val HEAVY_PDF_PRIMARY_TIMEOUT_MS = 90_000L
+private const val HEAVY_PDF_FALLBACK_TIMEOUT_MS = 120_000L
+private const val HEAVY_PDF_BYTES_THRESHOLD = 3L * 1024 * 1024
+private const val HEAVY_PDF_PAGES_THRESHOLD = 60
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -164,6 +168,7 @@ class StudyAiService {
         fallback: GenerativeModel,
         primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
         fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
+        onFallback: (() -> Unit)? = null,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
@@ -179,6 +184,7 @@ class StudyAiService {
             }
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
+        onFallback?.invoke()
         return withTimeout(fallbackTimeoutMs) { block(fallback) }
     }
 
@@ -285,14 +291,26 @@ class StudyAiService {
             text(promptInstructions)
         }
 
-        val primaryTimeout = if (isMultiPdf) 45_000L else PRIMARY_TIMEOUT_MS
-        val fallbackTimeout = if (isMultiPdf) 55_000L else FALLBACK_TIMEOUT_MS
+        val totalBytes = pdfs.sumOf { it.fileSizeBytes }
+        val isHeavyBatch = isMultiPdf || totalBytes >= HEAVY_PDF_BYTES_THRESHOLD || totalPages >= HEAVY_PDF_PAGES_THRESHOLD
+        val primaryTimeout = if (isHeavyBatch) HEAVY_PDF_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val fallbackTimeout = if (isHeavyBatch) HEAVY_PDF_FALLBACK_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+
+        if (isHeavyBatch) {
+            onProgressText(
+                if (totalPages > 0) "Analyzing $totalPages pages (large PDFs can take 1–2 min)..."
+                else "Analyzing large PDF textbook (may take 1–2 min)..."
+            )
+        }
 
         val jsonText = runWithFallback(
             primary = primaryPlanModel,
             fallback = fallbackPlanModel,
             primaryTimeoutMs = primaryTimeout,
-            fallbackTimeoutMs = fallbackTimeout
+            fallbackTimeoutMs = fallbackTimeout,
+            onFallback = {
+                onProgressText("Switching to faster AI model for large PDF...")
+            }
         ) { model ->
             val buffer = StringBuilder()
             var receivedChars = 0

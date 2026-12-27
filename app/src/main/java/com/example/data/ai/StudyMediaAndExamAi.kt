@@ -32,9 +32,9 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "StudyMediaAndExamAi"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val IMAGE_TIMEOUT_MS = 60_000L
+private const val PRIMARY_TIMEOUT_MS = 40_000L
+private const val FALLBACK_TIMEOUT_MS = 50_000L
+private const val IMAGE_TIMEOUT_MS = 75_000L
 
 private val TRANSIENT_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
