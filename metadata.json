@@ -1,0 +1,6 @@
+{
+  "name": "Youssef Study",
+  "description": "AI study planner that turns textbook PDFs into a full-year schedule with a liquid glass interface and no login required.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

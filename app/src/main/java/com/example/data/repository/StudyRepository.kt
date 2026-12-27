@@ -1,0 +1,69 @@
+package com.example.data.repository
+
+import com.example.data.local.CoachMessageEntity
+import com.example.data.local.StudyBookEntity
+import com.example.data.local.StudyDao
+import com.example.data.local.StudyPlanMetaEntity
+import com.example.data.local.StudyTaskEntity
+import kotlinx.coroutines.flow.Flow
+
+class StudyRepository(private val dao: StudyDao) {
+    val planMeta: Flow<StudyPlanMetaEntity?> = dao.observePlanMeta()
+    val books: Flow<List<StudyBookEntity>> = dao.observeBooks()
+    val tasks: Flow<List<StudyTaskEntity>> = dao.observeAllTasks()
+    val coachMessages: Flow<List<CoachMessageEntity>> = dao.observeCoachMessages()
+
+    suspend fun getBooksSnapshot(): List<StudyBookEntity> = dao.getBooksSnapshot()
+    suspend fun getTasksSnapshot(): List<StudyTaskEntity> = dao.getAllTasksSnapshot()
+
+    suspend fun saveGeneratedPlan(
+        meta: StudyPlanMetaEntity,
+        book: StudyBookEntity,
+        tasks: List<StudyTaskEntity>
+    ): Long {
+        dao.upsertPlanMeta(meta)
+        val bookId = dao.insertBook(book)
+        val linkedTasks = tasks.map { it.copy(bookId = bookId) }
+        dao.insertTasks(linkedTasks)
+        return bookId
+    }
+
+    suspend fun toggleTask(taskId: Long, completed: Boolean) {
+        dao.updateTaskCompletion(taskId, completed)
+    }
+
+    suspend fun saveTaskExplanation(taskId: Long, explanation: String) {
+        dao.updateTaskExplanation(taskId, explanation)
+    }
+
+    suspend fun deleteBook(bookId: Long) {
+        dao.deleteBookById(bookId)
+        val remaining = dao.getBooksSnapshot()
+        if (remaining.isEmpty()) {
+            dao.clearPlanMeta()
+        }
+    }
+
+    suspend fun deleteTask(taskId: Long) {
+        dao.deleteTaskById(taskId)
+    }
+
+    suspend fun clearAllStudyData() {
+        dao.clearTasks()
+        dao.clearBooks()
+        dao.clearPlanMeta()
+    }
+
+    suspend fun addCoachMessage(role: String, content: String) {
+        dao.insertCoachMessage(
+            CoachMessageEntity(
+                role = role,
+                content = content
+            )
+        )
+    }
+
+    suspend fun clearCoachMessages() {
+        dao.clearCoachMessages()
+    }
+}

@@ -1,0 +1,466 @@
+package com.example.data.ai
+
+import android.util.Log
+import com.example.data.local.CoachMessageEntity
+import com.example.data.local.StudyBookEntity
+import com.example.data.local.StudyPlanMetaEntity
+import com.example.data.local.StudyTaskEntity
+import com.example.data.pdf.SelectedPdfPayload
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+private const val TAG = "StudyAiService"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+data class GeneratedBookPlan(
+    val yearTitle: String,
+    val strategySummary: String,
+    val targetHoursPerWeek: Int,
+    val bookTitle: String,
+    val subject: String,
+    val bookSummary: String,
+    val chapterCount: Int,
+    val accentKey: String,
+    val tasks: List<StudyTaskEntity>,
+    val mergeNote: String
+)
+
+class StudyAiService {
+
+    private val studyPlanSchema = Schema.obj(
+        properties = mapOf(
+            "yearTitle" to Schema.string(description = "Inspiring concise title for the full-year study plan"),
+            "strategySummary" to Schema.string(description = "2 sentence overview of the pacing strategy across the year"),
+            "targetHoursPerWeek" to Schema.integer(description = "Recommended weekly study hours across all books"),
+            "bookTitle" to Schema.string(description = "Clean readable title of the uploaded PDF textbook"),
+            "subject" to Schema.string(description = "Academic subject name, e.g. Physics, Calculus, History"),
+            "bookSummary" to Schema.string(description = "Concise 2 sentence summary of what this PDF covers"),
+            "chapterCount" to Schema.integer(description = "Estimated number of chapters or units found in the book"),
+            "accentKey" to Schema.enumeration(
+                values = listOf("cyan", "indigo", "mint", "iris", "amber", "rose"),
+                description = "Distinct color accent for this book"
+            ),
+            "mergeNote" to Schema.string(description = "1 sentence describing how this book fits into the year schedule"),
+            "tasks" to Schema.array(
+                description = "18 to 28 well-spaced study sessions spanning the full academic year",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Actionable short session title"),
+                        "chapterName" to Schema.string(description = "Chapter or unit name from the book"),
+                        "description" to Schema.string(description = "Concrete learning objective and study method"),
+                        "term" to Schema.enumeration(
+                            values = listOf("TERM_1", "TERM_2", "TERM_3", "REVIEW"),
+                            description = "Academic term placement"
+                        ),
+                        "weekNumber" to Schema.integer(description = "Week number within the full study year (1 to totalWeeks)"),
+                        "estimatedMinutes" to Schema.integer(description = "Session duration between 30 and 120 minutes"),
+                        "taskType" to Schema.enumeration(
+                            values = listOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE"),
+                            description = "Kind of study session"
+                        ),
+                        "priority" to Schema.enumeration(
+                            values = listOf("CORE", "HIGH", "REVIEW"),
+                            description = "Priority level"
+                        )
+                    )
+                )
+            )
+        )
+    )
+
+    private fun planConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = studyPlanSchema
+        maxOutputTokens = 8192
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private fun textConfig(level: ThinkingLevel) = generationConfig {
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val primaryPlanModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = planConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackPlanModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = planConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val primaryCoachModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = textConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackCoachModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = textConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    suspend fun generateOrMergePlan(
+        pdf: SelectedPdfPayload,
+        subjectHint: String,
+        goalNote: String,
+        totalWeeks: Int,
+        hoursPerWeek: Int,
+        existingMeta: StudyPlanMetaEntity?,
+        existingBooks: List<StudyBookEntity>,
+        existingTasks: List<StudyTaskEntity>,
+        onProgressText: (String) -> Unit
+    ): GeneratedBookPlan {
+        val isMerge = existingBooks.isNotEmpty()
+        val safeTotalWeeks = totalWeeks.coerceIn(12, 52)
+        val term1End = (safeTotalWeeks * 0.34).toInt().coerceAtLeast(1)
+        val term2End = (safeTotalWeeks * 0.68).toInt().coerceAtLeast(term1End + 1)
+        val term3End = (safeTotalWeeks * 0.89).toInt().coerceAtLeast(term2End + 1)
+
+        val existingContext = if (isMerge) {
+            val booksList = existingBooks.joinToString("\n") {
+                "- \"${it.title}\" (${it.subject}, ${it.chapterCount} chapters, accent=${it.accentKey})"
+            }
+            val loadByTerm = existingTasks.groupingBy { it.term }.eachCount()
+            val busierWeeks = existingTasks.groupingBy { it.weekNumber }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .take(8)
+                .joinToString { "W${it.key}(${it.value})" }
+            """
+            MODE: MERGE NEW BOOK INTO EXISTING FULL-YEAR PLAN.
+            Current plan title: "${existingMeta?.yearTitle ?: "My Study Year"}"
+            Existing books already in plan (do NOT duplicate or remove them):
+            $booksList
+            Existing term session counts: $loadByTerm
+            Currently busiest weeks: ${busierWeeks.ifBlank { "None" }}
+            Pick an accentKey not heavily used by existing books if possible.
+            Blend the NEW book's chapters smoothly across all $safeTotalWeeks weeks while respecting existing workload.
+            Keep the yearTitle cohesive with ALL subjects combined.
+            """.trimIndent()
+        } else {
+            """
+            MODE: CREATE NEW FULL-YEAR STUDY PLAN.
+            This is the student's first textbook PDF. Build a motivating, balanced full-year schedule covering all $safeTotalWeeks weeks.
+            """.trimIndent()
+        }
+
+        val promptInstructions = """
+            You are an expert academic strategist inside the "Youssef Study" app.
+            Analyze the attached textbook PDF carefully (table of contents, units, chapters, key topics, exercises).
+            $existingContext
+
+            Student preferences:
+            - Uploaded file name: ${pdf.fileName}
+            - Page count: ${if (pdf.pageCount > 0) "${pdf.pageCount} pages" else "Unknown"}
+            - Optional subject hint: ${subjectHint.ifBlank { "Infer from PDF" }}
+            - Optional focus goal: ${goalNote.ifBlank { "Master the full textbook comfortably before final exams" }}
+            - Academic year length: $safeTotalWeeks weeks
+              * TERM_1: weeks 1 to $term1End
+              * TERM_2: weeks ${term1End + 1} to $term2End
+              * TERM_3: weeks ${term2End + 1} to $term3End
+              * REVIEW: weeks ${term3End + 1} to $safeTotalWeeks (spaced repetition, mock exams, consolidation)
+            - Target weekly study time: about $hoursPerWeek hours/week across all subjects.
+
+            Generate 20 to 26 high-value, concrete study sessions covering real chapters/topics from the PDF in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
+            Make sure every weekNumber is strictly within 1..$safeTotalWeeks and matches its assigned term.
+            Keep titles sharp and scannable (4 to 7 words).
+        """.trimIndent()
+
+        val requestContent: Content = content {
+            pdf.pdfBytes?.let { bytes ->
+                inlineData(bytes, "application/pdf")
+            }
+            text(promptInstructions)
+        }
+
+        val jsonText = runWithFallback(
+            primary = primaryPlanModel,
+            fallback = fallbackPlanModel
+        ) { model ->
+            val buffer = StringBuilder()
+            var receivedChars = 0
+            model.generateContentStream(requestContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    receivedChars += delta.length
+                    if (receivedChars == delta.length) {
+                        onProgressText(
+                            if (isMerge) "Balancing new chapters into your year plan..."
+                            else "Structuring Term 1–3 & exam review..."
+                        )
+                    }
+                }
+            }
+            buffer.toString()
+        }
+
+        if (jsonText.isBlank()) {
+            throw IllegalStateException("AI returned an empty study plan. Please try another PDF or try again.")
+        }
+
+        return parseGeneratedPlan(jsonText, pdf, safeTotalWeeks, hoursPerWeek, existingBooks)
+    }
+
+    private fun parseGeneratedPlan(
+        jsonString: String,
+        pdf: SelectedPdfPayload,
+        totalWeeks: Int,
+        fallbackHours: Int,
+        existingBooks: List<StudyBookEntity>
+    ): GeneratedBookPlan {
+        val json = JSONObject(jsonString)
+        val paletteOrder = listOf("cyan", "indigo", "mint", "iris", "amber", "rose")
+        val defaultAccent = paletteOrder[existingBooks.size % paletteOrder.size]
+
+        val yearTitle = json.optString("yearTitle").ifBlank { "My Full-Year Study Plan" }
+        val strategySummary = json.optString("strategySummary")
+            .ifBlank { "Balanced progression across terms with spaced exam review." }
+        val targetHours = json.optInt("targetHoursPerWeek", fallbackHours).coerceIn(2, 60)
+        val bookTitle = json.optString("bookTitle")
+            .ifBlank { pdf.fileName.removeSuffix(".pdf").removeSuffix(".PDF").replace('_', ' ') }
+        val subject = json.optString("subject").ifBlank { "General Studies" }
+        val bookSummary = json.optString("bookSummary")
+            .ifBlank { "Structured full-year study roadmap derived from ${pdf.fileName}." }
+        val chapterCount = json.optInt("chapterCount", 10).coerceAtLeast(1)
+        val accentKey = json.optString("accentKey").takeIf { it in paletteOrder } ?: defaultAccent
+        val mergeNote = json.optString("mergeNote")
+            .ifBlank { "Added $bookTitle across $totalWeeks weeks." }
+
+        val tasksArray = json.optJSONArray("tasks")
+            ?: throw IllegalStateException("AI response did not include study tasks.")
+
+        val parsedTasks = mutableListOf<StudyTaskEntity>()
+        for (i in 0 until tasksArray.length()) {
+            val item = tasksArray.optJSONObject(i) ?: continue
+            val week = item.optInt("weekNumber", ((i * totalWeeks) / tasksArray.length().coerceAtLeast(1)) + 1)
+                .coerceIn(1, totalWeeks)
+            val rawTerm = item.optString("term")
+            val validTerm = when (rawTerm) {
+                "TERM_1", "TERM_2", "TERM_3", "REVIEW" -> rawTerm
+                else -> when {
+                    week <= totalWeeks * 0.34 -> "TERM_1"
+                    week <= totalWeeks * 0.68 -> "TERM_2"
+                    week <= totalWeeks * 0.89 -> "TERM_3"
+                    else -> "REVIEW"
+                }
+            }
+            val rawType = item.optString("taskType")
+            val validType = if (rawType in listOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE")) rawType else "LEARN"
+            val rawPriority = item.optString("priority")
+            val validPriority = if (rawPriority in listOf("CORE", "HIGH", "REVIEW")) rawPriority else "CORE"
+
+            parsedTasks.add(
+                StudyTaskEntity(
+                    bookId = 0L,
+                    bookTitle = bookTitle,
+                    subject = subject,
+                    accentKey = accentKey,
+                    title = item.optString("title").ifBlank { "Study Session ${i + 1}" },
+                    chapterName = item.optString("chapterName").ifBlank { "Unit ${i + 1}" },
+                    description = item.optString("description").ifBlank { "Review concepts and summarize key takeaways." },
+                    term = validTerm,
+                    weekNumber = week,
+                    estimatedMinutes = item.optInt("estimatedMinutes", 60).coerceIn(20, 180),
+                    taskType = validType,
+                    priority = validPriority
+                )
+            )
+        }
+
+        if (parsedTasks.isEmpty()) {
+            throw IllegalStateException("No study sessions could be extracted from the PDF.")
+        }
+
+        return GeneratedBookPlan(
+            yearTitle = yearTitle,
+            strategySummary = strategySummary,
+            targetHoursPerWeek = targetHours,
+            bookTitle = bookTitle,
+            subject = subject,
+            bookSummary = bookSummary,
+            chapterCount = chapterCount,
+            accentKey = accentKey,
+            tasks = parsedTasks.sortedBy { it.weekNumber },
+            mergeNote = mergeNote
+        )
+    }
+
+    suspend fun explainTaskStream(
+        task: StudyTaskEntity,
+        onChunk: (String) -> Unit
+    ): String {
+        val prompt = """
+            You are a clear, encouraging tutor inside "Youssef Study".
+            Prepare a compact, practical study guide for this scheduled session:
+            - Book: ${task.bookTitle} (${task.subject})
+            - Chapter / Unit: ${task.chapterName}
+            - Session: ${task.title}
+            - Goal: ${task.description}
+            - Time budget: ${task.estimatedMinutes} minutes
+
+            Format cleanly with short plain-text headings:
+            1. Core Concepts (3–4 bullet points)
+            2. Step-by-Step Study Plan (how to spend the ${task.estimatedMinutes} min)
+            3. Quick Self-Check (3 concise questions with brief answers at the end)
+            Avoid markdown asterisks bloat; keep it crisp and easy to read on a phone.
+        """.trimIndent()
+
+        return runWithFallback(
+            primary = primaryCoachModel,
+            fallback = fallbackCoachModel
+        ) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+    }
+
+    suspend fun chatCoachStream(
+        userMessage: String,
+        books: List<StudyBookEntity>,
+        tasks: List<StudyTaskEntity>,
+        recentMessages: List<CoachMessageEntity>,
+        onChunk: (String) -> Unit
+    ): String {
+        val completed = tasks.count { it.isCompleted }
+        val total = tasks.size
+        val bookSummary = if (books.isEmpty()) {
+            "No books uploaded yet."
+        } else {
+            books.joinToString("\n") { "- ${it.title} (${it.subject}): ${it.summary}" }
+        }
+        val nextUp = tasks.filter { !it.isCompleted }.take(5)
+            .joinToString("\n") { "- W${it.weekNumber}: ${it.title} [${it.bookTitle}]" }
+            .ifBlank { "All scheduled tasks complete!" }
+
+        val history = mutableListOf<Content>()
+        history.add(
+            content("user") {
+                text(
+                    """
+                    System context for Youssef Study AI Coach:
+                    Uploaded books:
+                    $bookSummary
+                    Progress: $completed / $total sessions completed.
+                    Next upcoming sessions:
+                    $nextUp
+                    Reply concisely, warmly, and practically as a personal academic coach.
+                    """.trimIndent()
+                )
+            }
+        )
+        history.add(
+            content("model") {
+                text("Got it! I have your books and study schedule in mind. How can I help you study right now?")
+            }
+        )
+
+        recentMessages.takeLast(8).forEach { msg ->
+            history.add(content(msg.role) { text(msg.content) })
+        }
+
+        return runWithFallback(
+            primary = primaryCoachModel,
+            fallback = fallbackCoachModel
+        ) { model ->
+            val chat = model.startChat(history = history)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(userMessage).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onChunk(buffer.toString())
+                }
+            }
+            buffer.toString()
+        }
+    }
+}
