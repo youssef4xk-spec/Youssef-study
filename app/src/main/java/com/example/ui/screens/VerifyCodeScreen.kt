@@ -204,7 +204,7 @@ fun VerifyCodeScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                GlassBadge(text = "FULL MARK • v7.0", accent = GlacierCyan)
+                GlassBadge(text = "FULL MARK • v8.0", accent = GlacierCyan)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "Verify Your Phone",

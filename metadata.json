@@ -1,6 +1,6 @@
 {
   "name": "Full Mark",
-  "description": "AI study planner, daily calendar, reminders, teacher lesson scheduler, and web-connected AI coach with liquid glass UI and no login.",
+  "description": "AI study planner, daily calendar, reminders, teacher lesson scheduler, phone-verified accounts with Firestore sync, editable profiles, and web-connected AI coach.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

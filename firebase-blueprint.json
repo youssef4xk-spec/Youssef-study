@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated student profile stored securely per Google Sign-In UID.",
+      "description": "Authenticated student profile stored securely per Firebase Auth UID (never stores passwords, salts, or hashes).",
       "type": "object",
       "properties": {
         "userId": {
@@ -11,20 +11,36 @@
         },
         "displayName": {
           "type": "string",
-          "description": "Student display name from Google Sign-In."
+          "description": "Student username / display name."
         },
         "email": {
           "type": "string",
-          "description": "Verified student email address from Google Sign-In (PII, owner/admin only)."
+          "description": "Optional student email address (PII, owner/admin only)."
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Student E.164 phone number (PII, owner/admin only)."
+        },
+        "isPhoneVerified": {
+          "type": "boolean",
+          "description": "Whether the student verified their phone number via SMS OTP."
+        },
+        "gradeOrGoal": {
+          "type": "string",
+          "description": "Optional grade level or study goal."
+        },
+        "bio": {
+          "type": "string",
+          "description": "Optional short bio or study note."
         },
         "photoUrl": {
           "type": "string",
-          "description": "Optional profile avatar URL from Google Sign-In."
+          "description": "Optional profile avatar URL."
         },
         "provider": {
           "type": "string",
-          "enum": ["google"],
-          "description": "Identity provider used to sign in."
+          "enum": ["phone", "email_phone", "google"],
+          "description": "Sign-in method used when the profile was created."
         },
         "createdAt": {
           "type": "string",
@@ -37,7 +53,7 @@
           "description": "Server timestamp written via FieldValue.serverTimestamp() on every profile update."
         }
       },
-      "required": ["userId", "displayName", "provider", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "phoneNumber", "isPhoneVerified", "provider", "createdAt", "updatedAt"]
     }
   },
   "firestore": {

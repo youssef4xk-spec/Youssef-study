@@ -90,14 +90,21 @@ object PhoneVerificationHelper {
      * does NOT attach the AI Logic reCAPTCHA App Check token (which triggers "Too many attempts"
      * on standalone APKs). Server-side Firebase Console App Check enforcement still applies.
      */
-    private fun getPhoneFirebaseAuth(context: Context): FirebaseAuth {
+    fun getPhoneFirebaseApp(context: Context): FirebaseApp? {
         val appContext = context.applicationContext
         val defaultApp = FirebaseApp.getApps(appContext).firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }
             ?: FirebaseApp.initializeApp(appContext)
-            ?: return Firebase.auth
+            ?: return null
 
         val existing = FirebaseApp.getApps(appContext).firstOrNull { it.name == PHONE_AUTH_APP_NAME }
-        val phoneApp = existing ?: FirebaseApp.initializeApp(appContext, defaultApp.options, PHONE_AUTH_APP_NAME)
+        return existing ?: FirebaseApp.initializeApp(appContext, defaultApp.options, PHONE_AUTH_APP_NAME)
+    }
+
+    fun getCurrentPhoneUser(context: Context) =
+        getPhoneFirebaseApp(context)?.let { FirebaseAuth.getInstance(it).currentUser }
+
+    private fun getPhoneFirebaseAuth(context: Context): FirebaseAuth {
+        val phoneApp = getPhoneFirebaseApp(context) ?: return Firebase.auth
         return FirebaseAuth.getInstance(phoneApp)
     }
 

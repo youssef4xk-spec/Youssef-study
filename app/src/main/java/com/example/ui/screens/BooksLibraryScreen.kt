@@ -130,7 +130,7 @@ fun BooksLibraryScreen(
                             text = if (state.hasPlan) {
                                 "Upload another PDF anytime. AI reads its chapters and merges them into your existing full-year timeline without deleting your progress."
                             } else {
-                                "Pick any textbook PDF from your device. AI extracts chapters and builds a complete studying schedule—no login needed."
+                                "Pick any textbook PDF from your device. AI extracts chapters and builds a complete studying schedule saved to your account."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary

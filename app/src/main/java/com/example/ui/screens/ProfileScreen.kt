@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.auth.AuthResult
+import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import com.example.ui.StudyLanguage
@@ -113,6 +115,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var avatarBitmap by remember(account.avatarPath) { mutableStateOf<Bitmap?>(null) }
@@ -474,6 +477,9 @@ fun ProfileScreen(
                                         onAccountUpdated(res.account)
                                         profileIsError = false
                                         profileMessage = "Profile saved!"
+                                        scope.launch {
+                                            FirestoreUserSync.upsertUserProfile(context, res.account)
+                                        }
                                     }
                                     is AuthResult.Error -> {
                                         profileIsError = true

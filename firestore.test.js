@@ -23,7 +23,11 @@ function validProfile(uid, overrides = {}) {
     userId: uid,
     displayName: "Student Name",
     email: "student@example.com",
-    provider: "google",
+    phoneNumber: "+201005877639",
+    isPhoneVerified: true,
+    gradeOrGoal: "Grade 12",
+    bio: "Studying for full marks",
+    provider: "email_phone",
     createdAt: past,
     updatedAt: past,
     ...overrides,
@@ -63,7 +67,7 @@ test("Unauthenticated user cannot read, list, or write profiles", async () => {
   );
 });
 
-test("Owner can create, read, update, and delete own UserProfile", async () => {
+test("Owner can create, read, update, and delete own email_phone and phone UserProfile", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const ref = aliceDb.collection("users").doc(ALICE_UID);
   const created = validProfile(ALICE_UID);
@@ -73,10 +77,17 @@ test("Owner can create, read, update, and delete own UserProfile", async () => {
   await assertSucceeds(
     ref.update({
       displayName: "Alice Updated",
+      gradeOrGoal: "University Prep",
+      bio: "Daily streaks",
       updatedAt: new Date(Date.now() - 500),
     })
   );
   await assertSucceeds(ref.delete());
+
+  // Phone-only profile also succeeds
+  await assertSucceeds(
+    ref.set(validProfile(ALICE_UID, { email: "", provider: "phone" }))
+  );
 });
 
 test("Cross-user PII isolation blocks Bob from reading or writing Alice profile", async () => {
@@ -96,23 +107,28 @@ test("Cross-user PII isolation blocks Bob from reading or writing Alice profile"
   );
 });
 
-test("Shadow fields, role escalation, and tampered timestamps are rejected", async () => {
+test("Password fields, shadow fields, role escalation, and tampered timestamps are rejected", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const ref = aliceDb.collection("users").doc(ALICE_UID);
 
-  // Ghost field / privilege escalation
+  await assertFails(ref.set(validProfile(ALICE_UID, { password: "secret" })));
   await assertFails(ref.set(validProfile(ALICE_UID, { isAdmin: true })));
-  // Wrong userId inside body
+  await assertFails(ref.set(validProfile(ALICE_UID, { provider: "facebook" })));
   await assertFails(ref.set(validProfile(BOB_UID)));
-  // Future timestamp
   await assertFails(
     ref.set(validProfile(ALICE_UID, { createdAt: new Date(Date.now() + 60000) }))
   );
-  // Create valid doc then attempt to mutate immutable createdAt
+
   await assertSucceeds(ref.set(validProfile(ALICE_UID)));
   await assertFails(
     ref.update({
       createdAt: new Date(Date.now() - 5000),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    ref.update({
+      provider: "phone",
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -124,7 +140,6 @@ test("Admin read requires verified email matching admin address", async () => {
     aliceDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID))
   );
 
-  // Unverified spoof attempt must FAIL
   const spoofDb = testEnv
     .authenticatedContext(BOB_UID, {
       email: "youssef4xk@gmail.com",
@@ -134,7 +149,6 @@ test("Admin read requires verified email matching admin address", async () => {
   await assertFails(spoofDb.collection("users").doc(ALICE_UID).get());
   await assertFails(spoofDb.collection("users").get());
 
-  // Verified admin succeeds
   const adminDb = testEnv
     .authenticatedContext(ADMIN_UID, {
       email: "youssef4xk@gmail.com",

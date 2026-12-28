@@ -27,6 +27,7 @@ data class LocalAccount(
     val gradeOrGoal: String = "",
     val bio: String = "",
     val avatarPath: String? = null,
+    val firebaseUid: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -82,7 +83,8 @@ class LocalAccountStore(private val context: Context) {
         confirmPassword: String,
         rawUsername: String = "",
         rawPhoneNumber: String = "",
-        isPhoneVerified: Boolean = false
+        isPhoneVerified: Boolean = false,
+        firebaseUid: String? = null
     ): AuthResult {
         val validationError = validateSignUpInput(rawEmail, password, confirmPassword, rawUsername)
         if (validationError != null) return AuthResult.Error(validationError)
@@ -103,7 +105,8 @@ class LocalAccountStore(private val context: Context) {
             email = email,
             username = username,
             phoneNumber = phoneNumber,
-            isPhoneVerified = isPhoneVerified && phoneNumber.isNotBlank()
+            isPhoneVerified = isPhoneVerified && phoneNumber.isNotBlank(),
+            firebaseUid = firebaseUid
         )
         records.add(
             StoredRecord(
@@ -123,7 +126,8 @@ class LocalAccountStore(private val context: Context) {
      */
     fun signInOrCreateWithVerifiedPhone(
         e164Phone: String,
-        rawUsername: String = ""
+        rawUsername: String = "",
+        firebaseUid: String? = null
     ): AuthResult {
         val phone = e164Phone.trim()
         if (phone.isEmpty()) {
@@ -133,7 +137,10 @@ class LocalAccountStore(private val context: Context) {
         val records = loadRecords().toMutableList()
         val existingIndex = records.indexOfFirst { it.account.phoneNumber == phone }
         if (existingIndex >= 0) {
-            val updated = records[existingIndex].account.copy(isPhoneVerified = true)
+            val updated = records[existingIndex].account.copy(
+                isPhoneVerified = true,
+                firebaseUid = firebaseUid ?: records[existingIndex].account.firebaseUid
+            )
             records[existingIndex] = records[existingIndex].copy(account = updated)
             saveRecords(records)
             prefs.edit().putString(KEY_CURRENT_USER_ID, updated.id).apply()
@@ -150,7 +157,8 @@ class LocalAccountStore(private val context: Context) {
             email = "",
             username = username,
             phoneNumber = phone,
-            isPhoneVerified = true
+            isPhoneVerified = true,
+            firebaseUid = firebaseUid
         )
         records.add(
             StoredRecord(
@@ -384,6 +392,7 @@ class LocalAccountStore(private val context: Context) {
                                 gradeOrGoal = obj.optString("gradeOrGoal"),
                                 bio = obj.optString("bio"),
                                 avatarPath = obj.optString("avatarPath").takeIf { it.isNotBlank() },
+                                firebaseUid = obj.optString("firebaseUid").takeIf { it.isNotBlank() },
                                 createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
                             ),
                             saltBase64 = salt,
@@ -408,6 +417,7 @@ class LocalAccountStore(private val context: Context) {
                     put("gradeOrGoal", rec.account.gradeOrGoal)
                     put("bio", rec.account.bio)
                     put("avatarPath", rec.account.avatarPath ?: "")
+                    put("firebaseUid", rec.account.firebaseUid ?: "")
                     put("createdAtMillis", rec.account.createdAtMillis)
                     put("salt", rec.saltBase64)
                     put("hash", rec.hashBase64)

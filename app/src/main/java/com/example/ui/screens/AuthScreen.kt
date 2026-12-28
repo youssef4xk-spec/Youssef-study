@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.auth.AuthResult
 import com.example.auth.COMMON_COUNTRY_CODES
+import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import com.example.auth.PhoneAuthState
@@ -158,6 +159,7 @@ fun AuthScreen(
             initialResendToken = pending.resendToken,
             isSignUp = pending is PendingCodeVerification.SignUp,
             onVerified = { verifiedPhone ->
+                val firebaseUid = PhoneVerificationHelper.getCurrentPhoneUser(context)?.uid
                 scope.launch {
                     val result = withContext(Dispatchers.Default) {
                         when (pending) {
@@ -167,16 +169,22 @@ fun AuthScreen(
                                 confirmPassword = pending.confirmPassword,
                                 rawUsername = pending.username,
                                 rawPhoneNumber = verifiedPhone,
-                                isPhoneVerified = true
+                                isPhoneVerified = true,
+                                firebaseUid = firebaseUid
                             )
                             is PendingCodeVerification.PhoneLogin -> accountStore.signInOrCreateWithVerifiedPhone(
                                 e164Phone = verifiedPhone,
-                                rawUsername = pending.username
+                                rawUsername = pending.username,
+                                firebaseUid = firebaseUid
                             )
                         }
                     }
                     when (result) {
-                        is AuthResult.Success -> onAuthSuccess(result.account)
+                        is AuthResult.Success -> {
+                            val provider = if (pending is PendingCodeVerification.SignUp) "email_phone" else "phone"
+                            FirestoreUserSync.upsertUserProfile(context, result.account, provider)
+                            onAuthSuccess(result.account)
+                        }
                         is AuthResult.Error -> {
                             pendingVerification = null
                             errorMessage = result.message
@@ -270,6 +278,7 @@ fun AuthScreen(
                             )
                         }
                         is PhoneAuthState.Verified -> {
+                            val firebaseUid = PhoneVerificationHelper.getCurrentPhoneUser(context)?.uid
                             scope.launch {
                                 val res = withContext(Dispatchers.Default) {
                                     accountStore.signUp(
@@ -278,12 +287,16 @@ fun AuthScreen(
                                         confirmPassword = confirmSnap,
                                         rawUsername = userSnap,
                                         rawPhoneNumber = state.phoneNumber,
-                                        isPhoneVerified = true
+                                        isPhoneVerified = true,
+                                        firebaseUid = firebaseUid
                                     )
                                 }
                                 isLoading = false
                                 when (res) {
-                                    is AuthResult.Success -> onAuthSuccess(res.account)
+                                    is AuthResult.Success -> {
+                                        FirestoreUserSync.upsertUserProfile(context, res.account, "email_phone")
+                                        onAuthSuccess(res.account)
+                                    }
                                     is AuthResult.Error -> errorMessage = res.message
                                 }
                             }
@@ -326,13 +339,21 @@ fun AuthScreen(
                             )
                         }
                         is PhoneAuthState.Verified -> {
+                            val firebaseUid = PhoneVerificationHelper.getCurrentPhoneUser(context)?.uid
                             scope.launch {
                                 val res = withContext(Dispatchers.Default) {
-                                    accountStore.signInOrCreateWithVerifiedPhone(state.phoneNumber, userSnap)
+                                    accountStore.signInOrCreateWithVerifiedPhone(
+                                        e164Phone = state.phoneNumber,
+                                        rawUsername = userSnap,
+                                        firebaseUid = firebaseUid
+                                    )
                                 }
                                 isLoading = false
                                 when (res) {
-                                    is AuthResult.Success -> onAuthSuccess(res.account)
+                                    is AuthResult.Success -> {
+                                        FirestoreUserSync.upsertUserProfile(context, res.account, "phone")
+                                        onAuthSuccess(res.account)
+                                    }
                                     is AuthResult.Error -> errorMessage = res.message
                                 }
                             }
@@ -401,7 +422,7 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                GlassBadge(text = "FULL MARK • v7.0", accent = GlacierCyan)
+                GlassBadge(text = "FULL MARK • v8.0", accent = GlacierCyan)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = when (mode) {

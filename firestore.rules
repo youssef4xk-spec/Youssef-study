@@ -40,9 +40,14 @@ service cloud.firestore {
         data.displayName is string &&
         data.displayName.size() >= 1 &&
         data.displayName.size() <= 120 &&
+        data.phoneNumber is string &&
+        data.phoneNumber.size() <= 30 &&
+        data.isPhoneVerified is bool &&
         data.provider is string &&
-        data.provider == 'google' &&
+        data.provider in ['phone', 'email_phone', 'google'] &&
         (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+        (!('gradeOrGoal' in data) || data.gradeOrGoal == null || (data.gradeOrGoal is string && data.gradeOrGoal.size() <= 80)) &&
+        (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 200)) &&
         (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
         data.createdAt is timestamp &&
         data.createdAt <= request.time &&
@@ -55,11 +60,11 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
-      // Create: full schema validation, strict key allowlist, immutable owner UID
+      // Create: full schema validation, strict key allowlist (blocks passwords/hashes), immutable owner UID
       allow create: if isValidId(userId) &&
         isOwner(userId) &&
-        incoming().keys().hasAll(['userId', 'displayName', 'provider', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'provider', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'phoneNumber', 'isPhoneVerified', 'provider', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'phoneNumber', 'isPhoneVerified', 'gradeOrGoal', 'bio', 'photoUrl', 'provider', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming());
 
       // Update: validation helper first, immutable userId/createdAt/provider, allowlisted fields only
@@ -69,7 +74,7 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().provider == existing().provider &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'phoneNumber', 'isPhoneVerified', 'gradeOrGoal', 'bio', 'photoUrl', 'updatedAt']);
 
       allow delete: if isValidId(userId) && isOwner(userId);
     }

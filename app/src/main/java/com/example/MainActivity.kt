@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import com.example.auth.PhoneVerificationHelper
@@ -125,6 +126,11 @@ private fun FullMarkRoot() {
             }
         } else {
             key(account.id) {
+                LaunchedEffect(account.id) {
+                    if (PhoneVerificationHelper.getCurrentPhoneUser(context) != null) {
+                        FirestoreUserSync.upsertUserProfile(context, account)
+                    }
+                }
                 YoussefStudyApp(
                     account = account,
                     accountStore = accountStore,

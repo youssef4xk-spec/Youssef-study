@@ -10,5 +10,5 @@
     <string name="action_generate_plan">Generate Full-Year Plan</string>
     <string name="action_add_to_plan">Add to My Year Plan</string>
     <string name="empty_title">Your year plan awaits</string>
-    <string name="empty_subtitle">Upload any study book PDF and AI builds a full-year schedule saved directly on your device—no login needed.</string>
+    <string name="empty_subtitle">Upload any study book PDF and AI builds a full-year schedule saved to your account.</string>
 </resources>
