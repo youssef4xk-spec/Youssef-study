@@ -49,6 +49,9 @@ jobs:
             echo "::error::app/google-services.json does not contain package com.aistudio.luminaplan.vqxrnm"
             exit 1
           fi
+          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ] || ! grep -q "recaptcha_site_key" app/src/main/res/values/firebase_applet_config.xml; then
+            echo "::warning::recaptcha_site_key missing from app/src/main/res/values/firebase_applet_config.xml! App Check may fail on device APKs."
+          fi
 
       - name: Prepare debug signing keystore
         run: |

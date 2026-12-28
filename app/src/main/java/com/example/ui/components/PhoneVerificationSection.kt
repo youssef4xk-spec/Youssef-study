@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,7 @@ fun PhoneVerificationSection(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var dropdownExpanded by remember { mutableStateOf(false) }
     var smsCode by remember { mutableStateOf("") }
     var lastVerificationId by remember { mutableStateOf<String?>(null) }
@@ -285,6 +287,8 @@ fun PhoneVerificationSection(
                             activity = activity,
                             e164Phone = normalized,
                             resendToken = tokenToUse,
+                            scope = scope,
+                            isOptionalSignUp = isOptionalLabel,
                             onStateChange = onStateChange
                         )
                     },
@@ -375,6 +379,7 @@ fun PhoneVerificationSection(
                                     verificationId = vid,
                                     rawCode = smsCode,
                                     e164Phone = sentPhone,
+                                    isOptionalSignUp = isOptionalLabel,
                                     onStateChange = onStateChange
                                 )
                             },

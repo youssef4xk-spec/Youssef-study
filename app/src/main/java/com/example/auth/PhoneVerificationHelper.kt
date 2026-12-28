@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
+import com.example.firebase.forceRefreshAppCheckToken
+import com.example.firebase.formatPhoneAuthAppCheckMessage
+import com.example.firebase.isAppCheckError
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuthException
@@ -12,6 +15,8 @@ import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 data class CountryCodeOption(
@@ -86,6 +91,9 @@ object PhoneVerificationHelper {
         activity: Activity,
         e164Phone: String,
         resendToken: PhoneAuthProvider.ForceResendingToken? = null,
+        scope: CoroutineScope,
+        isOptionalSignUp: Boolean = false,
+        hasRetriedAppCheck: Boolean = false,
         onStateChange: (PhoneAuthState) -> Unit
     ) {
         onStateChange(PhoneAuthState.Sending)
@@ -93,12 +101,37 @@ object PhoneVerificationHelper {
         val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
             override fun onVerificationCompleted(credential: PhoneAuthCredential) {
                 Log.d(TAG, "Auto-verification completed for phone sign-in")
-                signInWithPhoneCredential(credential, e164Phone, onStateChange)
+                signInWithPhoneCredential(
+                    credential = credential,
+                    e164Phone = e164Phone,
+                    isOptionalSignUp = isOptionalSignUp,
+                    onStateChange = onStateChange
+                )
             }
 
             override fun onVerificationFailed(e: FirebaseException) {
                 Log.w(TAG, "Phone verification failed: ${e.message}", e)
-                onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e)))
+                if (isAppCheckError(e) && !hasRetriedAppCheck) {
+                    scope.launch {
+                        val refresh = forceRefreshAppCheckToken()
+                        if (refresh.isSuccess) {
+                            Log.d(TAG, "App Check token refreshed; retrying phone verification once.")
+                            sendVerificationCode(
+                                activity = activity,
+                                e164Phone = e164Phone,
+                                resendToken = resendToken,
+                                scope = scope,
+                                isOptionalSignUp = isOptionalSignUp,
+                                hasRetriedAppCheck = true,
+                                onStateChange = onStateChange
+                            )
+                        } else {
+                            onStateChange(PhoneAuthState.Error(formatPhoneAuthAppCheckMessage(isOptionalSignUp)))
+                        }
+                    }
+                    return
+                }
+                onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e, isOptionalSignUp)))
             }
 
             override fun onCodeSent(
@@ -130,7 +163,7 @@ object PhoneVerificationHelper {
             PhoneAuthProvider.verifyPhoneNumber(optionsBuilder.build())
         } catch (e: Exception) {
             Log.w(TAG, "verifyPhoneNumber threw exception: ${e.message}", e)
-            onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e)))
+            onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e, isOptionalSignUp)))
         }
     }
 
@@ -138,6 +171,7 @@ object PhoneVerificationHelper {
         verificationId: String,
         rawCode: String,
         e164Phone: String,
+        isOptionalSignUp: Boolean = false,
         onStateChange: (PhoneAuthState) -> Unit
     ) {
         val code = rawCode.trim()
@@ -149,16 +183,17 @@ object PhoneVerificationHelper {
         val credential = try {
             PhoneAuthProvider.getCredential(verificationId, code)
         } catch (e: Exception) {
-            onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e)))
+            onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e, isOptionalSignUp)))
             return
         }
 
-        signInWithPhoneCredential(credential, e164Phone, onStateChange)
+        signInWithPhoneCredential(credential, e164Phone, isOptionalSignUp, onStateChange)
     }
 
     private fun signInWithPhoneCredential(
         credential: PhoneAuthCredential,
         e164Phone: String,
+        isOptionalSignUp: Boolean,
         onStateChange: (PhoneAuthState) -> Unit
     ) {
         onStateChange(PhoneAuthState.Verifying)
@@ -169,11 +204,15 @@ object PhoneVerificationHelper {
             }
             .addOnFailureListener { e ->
                 Log.w(TAG, "Phone credential sign-in failed: ${e.message}", e)
-                onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e)))
+                onStateChange(PhoneAuthState.Error(friendlyPhoneAuthError(e, isOptionalSignUp)))
             }
     }
 
-    private fun friendlyPhoneAuthError(e: Exception): String {
+    private fun friendlyPhoneAuthError(e: Exception, isOptionalSignUp: Boolean): String {
+        if (isAppCheckError(e)) {
+            return formatPhoneAuthAppCheckMessage(isOptionalSignUp)
+        }
+
         val code = (e as? FirebaseAuthException)?.errorCode.orEmpty()
         val msg = e.message.orEmpty()
 
