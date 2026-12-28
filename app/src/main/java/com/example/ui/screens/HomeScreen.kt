@@ -77,6 +77,9 @@ import com.example.ui.theme.accentColorForKey
 @Composable
 fun HomeScreen(
     state: StudyUiState,
+    signedInEmail: String? = null,
+    isAdmin: Boolean = false,
+    onSignOutClick: () -> Unit = {},
     onAddPdfClick: () -> Unit,
     onOpenYearPlan: () -> Unit,
     onOpenTeacherSchedule: () -> Unit,
@@ -110,7 +113,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "FULL MARK • v2.0",
+                            text = "FULL MARK • v3.0",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )
@@ -132,6 +135,52 @@ fun HomeScreen(
                         onClick = onOpenTeacherSchedule,
                         testTag = "home_alarms_icon_button"
                     )
+                }
+            }
+
+            if (!signedInEmail.isNullOrBlank()) {
+                item {
+                    LiquidGlassCard(
+                        cornerRadius = 18.dp,
+                        accentTint = if (isAdmin) AuroraMint else PeriwinkleIris,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = signedInEmail,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = IceWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isAdmin) {
+                                        GlassBadge(text = "ADMIN", accent = AuroraMint)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Sign out",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = GlacierCyan,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag("home_sign_out_button")
+                                    .clickable(onClick = onSignOutClick)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
                 }
             }
 
