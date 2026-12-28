@@ -71,6 +71,8 @@ import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistSecondary
 import com.example.ui.theme.YoussefStudyTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -132,6 +134,7 @@ private fun FullMarkRoot() {
                     onCloseProfile = { showProfile = false },
                     onAccountUpdated = { updated -> currentAccount = updated },
                     onSignOutClick = {
+                        runCatching { Firebase.auth.signOut() }
                         accountStore.signOut()
                         currentAccount = null
                         showProfile = false

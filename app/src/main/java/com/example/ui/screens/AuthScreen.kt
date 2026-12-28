@@ -63,12 +63,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
 import com.example.R
 import com.example.auth.AuthResult
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
+import com.example.auth.PhoneAuthState
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassCard
+import com.example.ui.components.PhoneVerificationSection
 import com.example.ui.theme.AbyssNight
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.GlacierCyan
@@ -84,7 +87,8 @@ import kotlinx.coroutines.withContext
 
 private enum class AuthMode(val label: String) {
     LOGIN("Log In"),
-    SIGN_UP("Sign Up")
+    SIGN_UP("Sign Up"),
+    PHONE("Phone")
 }
 
 @Composable
@@ -101,10 +105,28 @@ fun AuthScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var countryCode by remember { mutableStateOf("+20") }
+    var phoneInput by remember { mutableStateOf("") }
+    var phoneAuthState by remember { mutableStateOf<PhoneAuthState>(PhoneAuthState.Idle) }
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    // In direct Phone sign-in mode, enter the Home screen right after SMS verification succeeds.
+    LaunchedEffect(phoneAuthState, mode) {
+        if (mode == AuthMode.PHONE && phoneAuthState is PhoneAuthState.Verified) {
+            val verifiedPhone = (phoneAuthState as PhoneAuthState.Verified).phoneNumber
+            val userSnap = username
+            val result = withContext(Dispatchers.Default) {
+                accountStore.signInOrCreateWithVerifiedPhone(verifiedPhone, userSnap)
+            }
+            when (result) {
+                is AuthResult.Success -> onAuthSuccess(result.account)
+                is AuthResult.Error -> errorMessage = result.message
+            }
+        }
+    }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = IceWhite,
@@ -176,19 +198,23 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                GlassBadge(text = "FULL MARK • v4.0", accent = GlacierCyan)
+                GlassBadge(text = "FULL MARK • v5.0", accent = GlacierCyan)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (mode == AuthMode.LOGIN) "Welcome Back" else "Create Account",
+                    text = when (mode) {
+                        AuthMode.LOGIN -> "Welcome Back"
+                        AuthMode.SIGN_UP -> "Create Account"
+                        AuthMode.PHONE -> "Phone Verification"
+                    },
                     style = MaterialTheme.typography.headlineLarge,
                     color = IceWhite,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = if (mode == AuthMode.LOGIN) {
-                        "Log in with your email and password to continue studying."
-                    } else {
-                        "Sign up with your email and choose a password to get started."
+                    text = when (mode) {
+                        AuthMode.LOGIN -> "Log in with your email and password to continue studying."
+                        AuthMode.SIGN_UP -> "Sign up with your email, password, and optional phone code."
+                        AuthMode.PHONE -> "Enter your phone number to receive a 6-digit SMS verification code."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MistSecondary,
@@ -243,10 +269,17 @@ fun AuthScreen(
                                         color = if (selected) Color.White.copy(alpha = 0.55f) else Color.Transparent,
                                         shape = RoundedCornerShape(999.dp)
                                     )
-                                    .testTag(if (entry == AuthMode.LOGIN) "auth_tab_login" else "auth_tab_signup")
+                                    .testTag(
+                                        when (entry) {
+                                            AuthMode.LOGIN -> "auth_tab_login"
+                                            AuthMode.SIGN_UP -> "auth_tab_signup"
+                                            AuthMode.PHONE -> "auth_tab_phone"
+                                        }
+                                    )
                                     .clickable(enabled = !isLoading) {
                                         mode = entry
                                         errorMessage = null
+                                        if (entry == AuthMode.LOGIN) phoneAuthState = PhoneAuthState.Idle
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -267,7 +300,7 @@ fun AuthScreen(
                         label = "auth_fields"
                     ) { activeMode ->
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (activeMode == AuthMode.SIGN_UP) {
+                            if (activeMode == AuthMode.SIGN_UP || activeMode == AuthMode.PHONE) {
                                 OutlinedTextField(
                                     value = username,
                                     onValueChange = { username = it; errorMessage = null },
@@ -283,77 +316,101 @@ fun AuthScreen(
                                 )
                             }
 
-                            OutlinedTextField(
-                                value = email,
-                                onValueChange = { email = it; errorMessage = null },
-                                label = { Text("Email") },
-                                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = fieldColors,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_email_input")
-                            )
-
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it; errorMessage = null },
-                                label = {
-                                    Text(if (activeMode == AuthMode.LOGIN) "Password" else "New Password")
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                                trailingIcon = {
-                                    IconButton(onClick = { showPassword = !showPassword }) {
-                                        Icon(
-                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                            contentDescription = if (showPassword) "Hide password" else "Show password"
-                                        )
-                                    }
-                                },
-                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = if (activeMode == AuthMode.LOGIN) ImeAction.Done else ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(18.dp),
-                                colors = fieldColors,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("auth_password_input")
-                            )
-
-                            if (activeMode == AuthMode.SIGN_UP) {
+                            if (activeMode == AuthMode.PHONE) {
+                                PhoneVerificationSection(
+                                    countryCode = countryCode,
+                                    onCountryCodeChange = { countryCode = it },
+                                    phoneInput = phoneInput,
+                                    onPhoneInputChange = { phoneInput = it; errorMessage = null },
+                                    phoneAuthState = phoneAuthState,
+                                    onStateChange = { phoneAuthState = it },
+                                    isOptionalLabel = false,
+                                    verifyButtonLabel = "Verify Code & Enter"
+                                )
+                            } else {
                                 OutlinedTextField(
-                                    value = confirmPassword,
-                                    onValueChange = { confirmPassword = it; errorMessage = null },
-                                    label = { Text("Confirm Password") },
-                                    leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                                    trailingIcon = {
-                                        IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
-                                            Icon(
-                                                imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
-                                            )
-                                        }
-                                    },
-                                    visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    value = email,
+                                    onValueChange = { email = it; errorMessage = null },
+                                    label = { Text("Email") },
+                                    leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Password,
-                                        imeAction = ImeAction.Done
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next
                                     ),
                                     shape = RoundedCornerShape(18.dp),
                                     colors = fieldColors,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("auth_confirm_password_input")
+                                        .testTag("auth_email_input")
                                 )
+
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it; errorMessage = null },
+                                    label = {
+                                        Text(if (activeMode == AuthMode.LOGIN) "Password" else "New Password")
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showPassword = !showPassword }) {
+                                            Icon(
+                                                imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showPassword) "Hide password" else "Show password"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = if (activeMode == AuthMode.LOGIN) ImeAction.Done else ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_password_input")
+                                )
+
+                                if (activeMode == AuthMode.SIGN_UP) {
+                                    OutlinedTextField(
+                                        value = confirmPassword,
+                                        onValueChange = { confirmPassword = it; errorMessage = null },
+                                        label = { Text("Confirm Password") },
+                                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                                        trailingIcon = {
+                                            IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                                                Icon(
+                                                    imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                    contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
+                                                )
+                                            }
+                                        },
+                                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        shape = RoundedCornerShape(18.dp),
+                                        colors = fieldColors,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("auth_confirm_password_input")
+                                    )
+
+                                    PhoneVerificationSection(
+                                        countryCode = countryCode,
+                                        onCountryCodeChange = { countryCode = it },
+                                        phoneInput = phoneInput,
+                                        onPhoneInputChange = { phoneInput = it; errorMessage = null },
+                                        phoneAuthState = phoneAuthState,
+                                        onStateChange = { phoneAuthState = it },
+                                        isOptionalLabel = true,
+                                        verifyButtonLabel = "Verify Code"
+                                    )
+                                }
                             }
                         }
                     }
@@ -373,62 +430,74 @@ fun AuthScreen(
                         }
                     }
 
-                    // Primary submit button
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism, PeriwinkleIris)))
-                            .border(1.2.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                            .testTag(if (mode == AuthMode.LOGIN) "email_login_button" else "email_signup_button")
-                            .clickable(enabled = !isLoading) {
-                                errorMessage = null
-                                isLoading = true
-                                val currentMode = mode
-                                val emailSnap = email
-                                val passSnap = password
-                                val confirmSnap = confirmPassword
-                                val userSnap = username
-                                scope.launch {
-                                    val result = withContext(Dispatchers.Default) {
-                                        if (currentMode == AuthMode.LOGIN) {
-                                            accountStore.logIn(emailSnap, passSnap)
-                                        } else {
-                                            accountStore.signUp(emailSnap, passSnap, confirmSnap, userSnap)
+                    // Primary submit button (Email Login / Sign Up modes; Phone mode submits via Verify Code)
+                    if (mode != AuthMode.PHONE) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism, PeriwinkleIris)))
+                                .border(1.2.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                                .testTag(if (mode == AuthMode.LOGIN) "email_login_button" else "email_signup_button")
+                                .clickable(enabled = !isLoading) {
+                                    errorMessage = null
+                                    isLoading = true
+                                    val currentMode = mode
+                                    val emailSnap = email
+                                    val passSnap = password
+                                    val confirmSnap = confirmPassword
+                                    val userSnap = username
+                                    val verifiedPhone = (phoneAuthState as? PhoneAuthState.Verified)?.phoneNumber
+                                    val phoneSnap = verifiedPhone ?: phoneInput.trim()
+                                    val phoneVerifiedSnap = verifiedPhone != null
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.Default) {
+                                            if (currentMode == AuthMode.LOGIN) {
+                                                accountStore.logIn(emailSnap, passSnap)
+                                            } else {
+                                                accountStore.signUp(
+                                                    rawEmail = emailSnap,
+                                                    password = passSnap,
+                                                    confirmPassword = confirmSnap,
+                                                    rawUsername = userSnap,
+                                                    rawPhoneNumber = phoneSnap,
+                                                    isPhoneVerified = phoneVerifiedSnap
+                                                )
+                                            }
+                                        }
+                                        isLoading = false
+                                        when (result) {
+                                            is AuthResult.Success -> onAuthSuccess(result.account)
+                                            is AuthResult.Error -> errorMessage = result.message
                                         }
                                     }
-                                    isLoading = false
-                                    when (result) {
-                                        is AuthResult.Success -> onAuthSuccess(result.account)
-                                        is AuthResult.Error -> errorMessage = result.message
-                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoading) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = AbyssNight,
+                                        strokeWidth = 2.2.dp
+                                    )
+                                    Text(
+                                        text = if (mode == AuthMode.LOGIN) "Logging in..." else "Creating account...",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = AbyssNight
+                                    )
                                 }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isLoading) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    color = AbyssNight,
-                                    strokeWidth = 2.2.dp
-                                )
+                            } else {
                                 Text(
-                                    text = if (mode == AuthMode.LOGIN) "Logging in..." else "Creating account...",
+                                    text = if (mode == AuthMode.LOGIN) "Log In" else "Create Account",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = AbyssNight
                                 )
                             }
-                        } else {
-                            Text(
-                                text = if (mode == AuthMode.LOGIN) "Log In" else "Create Account",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = AbyssNight
-                            )
                         }
                     }
 
@@ -438,17 +507,21 @@ fun AuthScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (mode == AuthMode.LOGIN) {
-                                "Don't have an account? Sign Up"
-                            } else {
-                                "Already have an account? Log In"
+                            text = when (mode) {
+                                AuthMode.LOGIN -> "Prefer SMS code? Sign in with Phone"
+                                AuthMode.SIGN_UP -> "Already have an account? Log In"
+                                AuthMode.PHONE -> "Use Email & Password instead"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = GlacierCyan,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable(enabled = !isLoading) {
-                                    mode = if (mode == AuthMode.LOGIN) AuthMode.SIGN_UP else AuthMode.LOGIN
+                                    mode = when (mode) {
+                                        AuthMode.LOGIN -> AuthMode.PHONE
+                                        AuthMode.SIGN_UP -> AuthMode.LOGIN
+                                        AuthMode.PHONE -> AuthMode.LOGIN
+                                    }
                                     errorMessage = null
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -471,7 +544,11 @@ fun AuthScreen(
             }
 
             Text(
-                text = "Passwords are salted and hashed securely on your device.",
+                text = if (mode == AuthMode.PHONE) {
+                    "SMS verification codes are sent via Firebase Phone Auth."
+                } else {
+                    "Passwords are salted and hashed securely on your device."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateMuted,
                 textAlign = TextAlign.Center

@@ -22,6 +22,8 @@ data class LocalAccount(
     val id: String,
     val email: String,
     val username: String,
+    val phoneNumber: String = "",
+    val isPhoneVerified: Boolean = false,
     val gradeOrGoal: String = "",
     val bio: String = "",
     val avatarPath: String? = null,
@@ -52,9 +54,12 @@ class LocalAccountStore(private val context: Context) {
         rawEmail: String,
         password: String,
         confirmPassword: String,
-        rawUsername: String = ""
+        rawUsername: String = "",
+        rawPhoneNumber: String = "",
+        isPhoneVerified: Boolean = false
     ): AuthResult {
         val email = rawEmail.trim().lowercase()
+        val phoneNumber = rawPhoneNumber.trim()
         val username = rawUsername.trim().ifBlank { email.substringBefore("@").take(40) }
 
         if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
@@ -80,13 +85,62 @@ class LocalAccountStore(private val context: Context) {
         val account = LocalAccount(
             id = UUID.randomUUID().toString(),
             email = email,
-            username = username
+            username = username,
+            phoneNumber = phoneNumber,
+            isPhoneVerified = isPhoneVerified && phoneNumber.isNotBlank()
         )
         records.add(
             StoredRecord(
                 account = account,
                 saltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP),
                 hashBase64 = Base64.encodeToString(hash, Base64.NO_WRAP)
+            )
+        )
+        saveRecords(records)
+        prefs.edit().putString(KEY_CURRENT_USER_ID, account.id).apply()
+        return AuthResult.Success(account)
+    }
+
+    /**
+     * Signs into an existing account matching a Firebase-verified E.164 phone number,
+     * or creates a new local profile tied to that verified phone number.
+     */
+    fun signInOrCreateWithVerifiedPhone(
+        e164Phone: String,
+        rawUsername: String = ""
+    ): AuthResult {
+        val phone = e164Phone.trim()
+        if (phone.isEmpty()) {
+            return AuthResult.Error("Verified phone number is missing.")
+        }
+
+        val records = loadRecords().toMutableList()
+        val existingIndex = records.indexOfFirst { it.account.phoneNumber == phone }
+        if (existingIndex >= 0) {
+            val updated = records[existingIndex].account.copy(isPhoneVerified = true)
+            records[existingIndex] = records[existingIndex].copy(account = updated)
+            saveRecords(records)
+            prefs.edit().putString(KEY_CURRENT_USER_ID, updated.id).apply()
+            return AuthResult.Success(updated)
+        }
+
+        val suffix = phone.takeLast(4)
+        val username = rawUsername.trim().ifBlank { "Student $suffix" }.take(MAX_USERNAME_LENGTH)
+        val randomSalt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
+        // Non-loginable random digest since phone auth accounts authenticate via SMS OTP
+        val randomSecret = ByteArray(32).also { secureRandom.nextBytes(it) }
+        val account = LocalAccount(
+            id = UUID.randomUUID().toString(),
+            email = "",
+            username = username,
+            phoneNumber = phone,
+            isPhoneVerified = true
+        )
+        records.add(
+            StoredRecord(
+                account = account,
+                saltBase64 = Base64.encodeToString(randomSalt, Base64.NO_WRAP),
+                hashBase64 = Base64.encodeToString(randomSecret, Base64.NO_WRAP)
             )
         )
         saveRecords(records)
@@ -297,15 +351,20 @@ class LocalAccountStore(private val context: Context) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("id")
                     val email = obj.optString("email")
+                    val phoneNumber = obj.optString("phoneNumber")
                     val salt = obj.optString("salt")
                     val hash = obj.optString("hash")
-                    if (id.isBlank() || email.isBlank() || salt.isBlank() || hash.isBlank()) continue
+                    if (id.isBlank() || (email.isBlank() && phoneNumber.isBlank()) || salt.isBlank() || hash.isBlank()) continue
                     add(
                         StoredRecord(
                             account = LocalAccount(
                                 id = id,
                                 email = email,
-                                username = obj.optString("username").ifBlank { email.substringBefore("@") },
+                                username = obj.optString("username").ifBlank {
+                                    if (email.isNotBlank()) email.substringBefore("@") else "Student ${phoneNumber.takeLast(4)}"
+                                },
+                                phoneNumber = phoneNumber,
+                                isPhoneVerified = obj.optBoolean("isPhoneVerified", false),
                                 gradeOrGoal = obj.optString("gradeOrGoal"),
                                 bio = obj.optString("bio"),
                                 avatarPath = obj.optString("avatarPath").takeIf { it.isNotBlank() },
@@ -328,6 +387,8 @@ class LocalAccountStore(private val context: Context) {
                     put("id", rec.account.id)
                     put("email", rec.account.email)
                     put("username", rec.account.username)
+                    put("phoneNumber", rec.account.phoneNumber)
+                    put("isPhoneVerified", rec.account.isPhoneVerified)
                     put("gradeOrGoal", rec.account.gradeOrGoal)
                     put("bio", rec.account.bio)
                     put("avatarPath", rec.account.avatarPath ?: "")

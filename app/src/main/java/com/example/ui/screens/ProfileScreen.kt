@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -301,17 +302,23 @@ fun ProfileScreen(
                             }
                         }
 
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(
                                 text = account.username,
                                 style = MaterialTheme.typography.titleLarge,
                                 color = IceWhite
                             )
                             Text(
-                                text = account.email,
+                                text = account.email.ifBlank { account.phoneNumber },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MistSecondary
                             )
+                            if (account.isPhoneVerified && account.phoneNumber.isNotBlank()) {
+                                GlassBadge(text = "PHONE VERIFIED", accent = AuroraMint)
+                            }
                         }
 
                         Row(
@@ -384,17 +391,33 @@ fun ProfileScreen(
                             Text("Profile Details", style = MaterialTheme.typography.titleMedium, color = IceWhite)
                         }
 
-                        OutlinedTextField(
-                            value = account.email,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("Email") },
-                            leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = fieldColors,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (account.email.isNotBlank()) {
+                            OutlinedTextField(
+                                value = account.email,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Email") },
+                                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (account.phoneNumber.isNotBlank()) {
+                            OutlinedTextField(
+                                value = if (account.isPhoneVerified) "${account.phoneNumber} (Verified)" else account.phoneNumber,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Phone Number") },
+                                leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = fieldColors,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
 
                         OutlinedTextField(
                             value = username,
@@ -465,9 +488,10 @@ fun ProfileScreen(
                 }
             }
 
-            // Change Password Card
-            item {
-                LiquidGlassCard(
+            // Change Password Card (for email & password accounts)
+            if (account.email.isNotBlank()) {
+                item {
+                    LiquidGlassCard(
                     cornerRadius = 24.dp,
                     accentTint = AuroraMint,
                     modifier = Modifier.fillMaxWidth()
@@ -598,6 +622,7 @@ fun ProfileScreen(
                         )
                     }
                 }
+            }
             }
 
             // Study Preferences & Alarms
