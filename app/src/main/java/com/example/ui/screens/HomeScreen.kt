@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +32,6 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LibraryAdd
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.auth.LocalAccount
 import com.example.data.local.StudyTaskEntity
 import com.example.ui.StudyUiState
 import com.example.ui.components.GlassBadge
@@ -77,8 +80,9 @@ import com.example.ui.theme.accentColorForKey
 @Composable
 fun HomeScreen(
     state: StudyUiState,
-    signedInEmail: String? = null,
-    isAdmin: Boolean = false,
+    account: LocalAccount? = null,
+    avatarBitmap: Bitmap? = null,
+    onOpenProfile: () -> Unit = {},
     onSignOutClick: () -> Unit = {},
     onAddPdfClick: () -> Unit,
     onOpenYearPlan: () -> Unit,
@@ -113,7 +117,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "FULL MARK • v3.0",
+                            text = "FULL MARK • v4.0",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )
@@ -138,37 +142,72 @@ fun HomeScreen(
                 }
             }
 
-            if (!signedInEmail.isNullOrBlank()) {
+            if (account != null) {
                 item {
                     LiquidGlassCard(
-                        cornerRadius = 18.dp,
-                        accentTint = if (isAdmin) AuroraMint else PeriwinkleIris,
-                        modifier = Modifier.fillMaxWidth()
+                        cornerRadius = 20.dp,
+                        accentTint = PeriwinkleIris,
+                        onClick = onOpenProfile,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_profile_card")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = signedInEmail,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = IceWhite,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .border(1.2.dp, GlacierCyan.copy(alpha = 0.6f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (avatarBitmap != null) {
+                                    Image(
+                                        bitmap = avatarBitmap.asImageBitmap(),
+                                        contentDescription = "Profile photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
-                                    if (isAdmin) {
-                                        GlassBadge(text = "ADMIN", accent = AuroraMint)
-                                    }
+                                } else {
+                                    Image(
+                                        painter = painterResource(R.drawable.ic_full_mark_mascot_1798426604435),
+                                        contentDescription = "Default profile avatar",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                 }
                             }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = account.username,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = IceWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = account.email,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MistSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Profile",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AuroraMint,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag("home_open_profile_button")
+                                    .clickable(onClick = onOpenProfile)
+                                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                            )
                             Text(
                                 text = "Sign out",
                                 style = MaterialTheme.typography.labelLarge,
@@ -177,7 +216,7 @@ fun HomeScreen(
                                     .clip(RoundedCornerShape(999.dp))
                                     .testTag("home_sign_out_button")
                                     .clickable(onClick = onSignOutClick)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 10.dp, vertical = 12.dp)
                             )
                         }
                     }

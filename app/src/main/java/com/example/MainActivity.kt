@@ -1,5 +1,6 @@
 package com.example
 
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,25 +35,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.auth.UserProfileRepository
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.isVerifiedAdmin
-import com.example.auth.signOutUser
+import com.example.auth.LocalAccount
+import com.example.auth.LocalAccountStore
 import com.example.firebase.configureAppCheck
 import com.example.ui.AppTab
 import com.example.ui.ExamSheetState
@@ -65,6 +61,7 @@ import com.example.ui.screens.BooksLibraryScreen
 import com.example.ui.screens.CoachFocusScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.YearPlanScreen
 import com.example.ui.sheets.AddPdfSheet
 import com.example.ui.sheets.InteractiveExamSheet
@@ -74,10 +71,9 @@ import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistSecondary
 import com.example.ui.theme.YoussefStudyTheme
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,36 +98,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun FullMarkRoot() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    val profileRepository = remember(context) { UserProfileRepository(context) }
+    val accountStore = remember(context) { LocalAccountStore(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var currentAccount by remember { mutableStateOf(accountStore.getCurrentAccount()) }
     var showOnboarding by remember { mutableStateOf(true) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                onUnauthenticated = { currentUser = null },
-                scope = scope
-            )
-        }
-    }
+    var showProfile by remember { mutableStateOf(false) }
 
     LiquidGlassBackground {
-        val user = currentUser
-        if (user == null) {
+        val account = currentAccount
+        if (account == null) {
             if (showOnboarding) {
                 OnboardingScreen(
                     onContinueToAuth = { showOnboarding = false }
@@ -139,27 +114,30 @@ private fun FullMarkRoot() {
             } else {
                 BackHandler { showOnboarding = true }
                 AuthScreen(
-                    onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                    accountStore = accountStore,
+                    onAuthSuccess = { signedInAccount ->
+                        currentAccount = signedInAccount
+                        showProfile = false
+                    },
                     onBackToFeatures = { showOnboarding = true }
                 )
             }
         } else {
-            val uid = user.uid
-            LaunchedEffect(uid) {
-                profileRepository.syncCurrentUserProfile()
-            }
-            key(uid) {
+            key(account.id) {
                 YoussefStudyApp(
-                    signedInEmail = user.email ?: user.displayName ?: "Signed in",
-                    isAdmin = isVerifiedAdmin(),
+                    account = account,
+                    accountStore = accountStore,
+                    showProfile = showProfile,
+                    onOpenProfile = { showProfile = true },
+                    onCloseProfile = { showProfile = false },
+                    onAccountUpdated = { updated -> currentAccount = updated },
                     onSignOutClick = {
-                        signOutUser(
-                            credentialManager = credentialManager,
-                            scope = scope,
-                            onSignOutComplete = { currentUser = null }
-                        )
+                        accountStore.signOut()
+                        currentAccount = null
+                        showProfile = false
+                        showOnboarding = false
                     },
-                    viewModel = viewModel(key = uid)
+                    viewModel = viewModel(key = account.id)
                 )
             }
         }
@@ -168,15 +146,26 @@ private fun FullMarkRoot() {
 
 @Composable
 private fun YoussefStudyApp(
-    signedInEmail: String?,
-    isAdmin: Boolean,
+    account: LocalAccount,
+    accountStore: LocalAccountStore,
+    showProfile: Boolean,
+    onOpenProfile: () -> Unit,
+    onCloseProfile: () -> Unit,
+    onAccountUpdated: (LocalAccount) -> Unit,
     onSignOutClick: () -> Unit,
     viewModel: StudyViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
+    var avatarBitmap by remember(account.avatarPath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(account.avatarPath) {
+        avatarBitmap = withContext(Dispatchers.IO) {
+            accountStore.loadAvatarBitmap(account.avatarPath)
+        }
+    }
+
     // Support system back gesture returning from secondary tabs to Home
-    BackHandler(enabled = state.activeTab != AppTab.HOME) {
+    BackHandler(enabled = !showProfile && state.activeTab != AppTab.HOME) {
         viewModel.selectTab(AppTab.HOME)
     }
 
@@ -189,6 +178,22 @@ private fun YoussefStudyApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        if (showProfile) {
+            ProfileScreen(
+                account = account,
+                accountStore = accountStore,
+                preferredLanguage = state.preferredLanguage,
+                booksCount = state.books.size,
+                completedTasksCount = state.completedCount,
+                totalTasksCount = state.tasks.size,
+                teacherLessonsCount = state.teacherLessons.size,
+                onSelectLanguage = viewModel::setPreferredLanguage,
+                onOpenTeacherSchedule = viewModel::openTeacherScheduleSheet,
+                onAccountUpdated = onAccountUpdated,
+                onBack = onCloseProfile,
+                onSignOut = onSignOutClick
+            )
+        } else {
             AnimatedContent(
                 targetState = state.activeTab,
                 transitionSpec = {
@@ -203,8 +208,9 @@ private fun YoussefStudyApp(
                 when (tab) {
                     AppTab.HOME -> HomeScreen(
                         state = state,
-                        signedInEmail = signedInEmail,
-                        isAdmin = isAdmin,
+                        account = account,
+                        avatarBitmap = avatarBitmap,
+                        onOpenProfile = onOpenProfile,
                         onSignOutClick = onSignOutClick,
                         onAddPdfClick = viewModel::openAddPdfSheet,
                         onOpenYearPlan = { viewModel.selectTab(AppTab.YEAR) },
@@ -301,6 +307,7 @@ private fun YoussefStudyApp(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+    }
 
         if (state.showAddPdfSheet) {
             AddPdfSheet(

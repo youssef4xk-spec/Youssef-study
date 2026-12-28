@@ -40,27 +40,13 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ] && printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"client_type": 3'; then
-            if [ ! -f app/google-services.json ] || ! grep -q '"client_type": 3' app/google-services.json; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            fi
-          elif [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "::error::app/google-services.json is missing! Add it to app/google-services.json or as the GOOGLE_SERVICES_JSON repository secret."
-            exit 1
-          fi
-          grep -q "com.aistudio.luminaplan.vqxrnm" app/google-services.json || {
+            echo "::warning::app/google-services.json is missing! Add it to app/google-services.json or as the GOOGLE_SERVICES_JSON repository secret for Firebase AI Coach."
+          elif ! grep -q "com.aistudio.luminaplan.vqxrnm" app/google-services.json; then
             echo "::error::app/google-services.json does not contain package com.aistudio.luminaplan.vqxrnm"
-            exit 1
-          }
-          if ! grep -q '"client_type": 3' app/google-services.json; then
-            echo "::error::app/google-services.json is missing the Google Sign-In Web OAuth client (client_type: 3). Push the latest app/google-services.json from AI Studio or update the GOOGLE_SERVICES_JSON secret."
-            exit 1
-          fi
-          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ] || ! grep -q "firestore_database_id" app/src/main/res/values/firebase_applet_config.xml; then
-            echo "::error::firestore_database_id missing from app/src/main/res/values/firebase_applet_config.xml. Push the latest file from AI Studio."
             exit 1
           fi
 
@@ -91,14 +77,11 @@ jobs:
             grep -E "FAILURE:|What went wrong:|> Task .* FAILED|^e: |error:" /tmp/gradle-build.log | tail -n 40 || true
             exit 1
           }
-          grep -q "google_app_id" app/build/generated/res/processDebugGoogleServices/values/values.xml || {
-            echo "::error::Firebase resources (google_app_id) were not generated into the APK!"
-            exit 1
-          }
-          grep -q "default_web_client_id" app/build/generated/res/processDebugGoogleServices/values/values.xml || {
-            echo "::error::Google Sign-In resource (default_web_client_id) was not generated! Update app/google-services.json / GOOGLE_SERVICES_JSON secret."
-            exit 1
-          }
+          if [ -f app/build/generated/res/processDebugGoogleServices/values/values.xml ]; then
+            grep -q "google_app_id" app/build/generated/res/processDebugGoogleServices/values/values.xml || {
+              echo "::warning::Firebase resource google_app_id was not generated into the APK."
+            }
+          fi
           cp app/build/outputs/apk/debug/app-debug.apk Full-Mark.apk
 
       - name: Upload APK to Actions Artifacts
