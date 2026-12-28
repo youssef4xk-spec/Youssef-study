@@ -117,7 +117,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "FULL MARK • v6.0",
+                            text = "FULL MARK • v7.0",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )

@@ -50,6 +50,32 @@ class LocalAccountStore(private val context: Context) {
         return loadRecords().firstOrNull { it.account.id == currentId }?.account
     }
 
+    fun validateSignUpInput(
+        rawEmail: String,
+        password: String,
+        confirmPassword: String,
+        rawUsername: String = ""
+    ): String? {
+        val email = rawEmail.trim().lowercase()
+        val username = rawUsername.trim().ifBlank { email.substringBefore("@").take(40) }
+        if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
+            return "Please enter a valid email address."
+        }
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            return "Password must be at least $MIN_PASSWORD_LENGTH characters."
+        }
+        if (password != confirmPassword) {
+            return "Passwords do not match. Please re-enter them."
+        }
+        if (username.length > MAX_USERNAME_LENGTH) {
+            return "Username must be $MAX_USERNAME_LENGTH characters or fewer."
+        }
+        if (loadRecords().any { it.account.email.equals(email, ignoreCase = true) }) {
+            return "An account with this email already exists. Please log in instead."
+        }
+        return null
+    }
+
     fun signUp(
         rawEmail: String,
         password: String,
@@ -58,27 +84,17 @@ class LocalAccountStore(private val context: Context) {
         rawPhoneNumber: String = "",
         isPhoneVerified: Boolean = false
     ): AuthResult {
+        val validationError = validateSignUpInput(rawEmail, password, confirmPassword, rawUsername)
+        if (validationError != null) return AuthResult.Error(validationError)
+
         val email = rawEmail.trim().lowercase()
         val phoneNumber = rawPhoneNumber.trim()
         val username = rawUsername.trim().ifBlank { email.substringBefore("@").take(40) }
-
-        if (email.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            return AuthResult.Error("Please enter a valid email address.")
-        }
-        if (password.length < MIN_PASSWORD_LENGTH) {
-            return AuthResult.Error("Password must be at least $MIN_PASSWORD_LENGTH characters.")
-        }
-        if (password != confirmPassword) {
-            return AuthResult.Error("Passwords do not match. Please re-enter them.")
-        }
-        if (username.length > MAX_USERNAME_LENGTH) {
-            return AuthResult.Error("Username must be $MAX_USERNAME_LENGTH characters or fewer.")
+        if (phoneNumber.isEmpty()) {
+            return AuthResult.Error("Phone number is required.")
         }
 
         val records = loadRecords().toMutableList()
-        if (records.any { it.account.email.equals(email, ignoreCase = true) }) {
-            return AuthResult.Error("An account with this email already exists. Please log in instead.")
-        }
 
         val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
         val hash = hashPassword(password, salt)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -30,12 +31,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,17 +70,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.LaunchedEffect
 import com.example.R
 import com.example.auth.AuthResult
+import com.example.auth.COMMON_COUNTRY_CODES
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import com.example.auth.PhoneAuthState
+import com.example.auth.PhoneVerificationHelper
+import com.example.auth.findActivity
+import com.example.auth.normalizePhoneNumber
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassCard
-import com.example.ui.components.PhoneVerificationSection
 import com.example.ui.theme.AbyssNight
 import com.example.ui.theme.CoralRose
+import com.example.ui.theme.ErrorGlassBg
 import com.example.ui.theme.GlacierCyan
 import com.example.ui.theme.GlassRimMid
 import com.example.ui.theme.IceWhite
@@ -81,6 +91,7 @@ import com.example.ui.theme.MistSecondary
 import com.example.ui.theme.PeriwinkleIris
 import com.example.ui.theme.SkyPrism
 import com.example.ui.theme.SlateMuted
+import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +102,29 @@ private enum class AuthMode(val label: String) {
     PHONE("Phone")
 }
 
+private sealed interface PendingCodeVerification {
+    val phoneNumber: String
+    val verificationId: String
+    val resendToken: PhoneAuthProvider.ForceResendingToken?
+
+    data class SignUp(
+        override val phoneNumber: String,
+        override val verificationId: String,
+        override val resendToken: PhoneAuthProvider.ForceResendingToken?,
+        val email: String,
+        val password: String,
+        val confirmPassword: String,
+        val username: String
+    ) : PendingCodeVerification
+
+    data class PhoneLogin(
+        override val phoneNumber: String,
+        override val verificationId: String,
+        override val resendToken: PhoneAuthProvider.ForceResendingToken?,
+        val username: String
+    ) : PendingCodeVerification
+}
+
 @Composable
 fun AuthScreen(
     accountStore: LocalAccountStore,
@@ -98,6 +132,7 @@ fun AuthScreen(
     onBackToFeatures: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var mode by remember { mutableStateOf(AuthMode.LOGIN) }
@@ -107,25 +142,55 @@ fun AuthScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var countryCode by remember { mutableStateOf("+20") }
     var phoneInput by remember { mutableStateOf("") }
-    var phoneAuthState by remember { mutableStateOf<PhoneAuthState>(PhoneAuthState.Idle) }
+    var countryMenuExpanded by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var showConfirmPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var pendingVerification by remember { mutableStateOf<PendingCodeVerification?>(null) }
 
-    // In direct Phone sign-in mode, enter the Home screen right after SMS verification succeeds.
-    LaunchedEffect(phoneAuthState, mode) {
-        if (mode == AuthMode.PHONE && phoneAuthState is PhoneAuthState.Verified) {
-            val verifiedPhone = (phoneAuthState as PhoneAuthState.Verified).phoneNumber
-            val userSnap = username
-            val result = withContext(Dispatchers.Default) {
-                accountStore.signInOrCreateWithVerifiedPhone(verifiedPhone, userSnap)
-            }
-            when (result) {
-                is AuthResult.Success -> onAuthSuccess(result.account)
-                is AuthResult.Error -> errorMessage = result.message
-            }
-        }
+    // Dedicated full-screen Verify Code page separated from Sign In / Sign Up
+    val pending = pendingVerification
+    if (pending != null) {
+        VerifyCodeScreen(
+            phoneNumber = pending.phoneNumber,
+            initialVerificationId = pending.verificationId,
+            initialResendToken = pending.resendToken,
+            isSignUp = pending is PendingCodeVerification.SignUp,
+            onVerified = { verifiedPhone ->
+                scope.launch {
+                    val result = withContext(Dispatchers.Default) {
+                        when (pending) {
+                            is PendingCodeVerification.SignUp -> accountStore.signUp(
+                                rawEmail = pending.email,
+                                password = pending.password,
+                                confirmPassword = pending.confirmPassword,
+                                rawUsername = pending.username,
+                                rawPhoneNumber = verifiedPhone,
+                                isPhoneVerified = true
+                            )
+                            is PendingCodeVerification.PhoneLogin -> accountStore.signInOrCreateWithVerifiedPhone(
+                                e164Phone = verifiedPhone,
+                                rawUsername = pending.username
+                            )
+                        }
+                    }
+                    when (result) {
+                        is AuthResult.Success -> onAuthSuccess(result.account)
+                        is AuthResult.Error -> {
+                            pendingVerification = null
+                            errorMessage = result.message
+                        }
+                    }
+                }
+            },
+            onBack = {
+                pendingVerification = null
+                errorMessage = null
+            },
+            modifier = modifier
+        )
+        return
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -144,6 +209,145 @@ fun AuthScreen(
         unfocusedTrailingIconColor = MistSecondary
     )
 
+    fun handlePrimarySubmit() {
+        if (isLoading) return
+        errorMessage = null
+
+        when (mode) {
+            AuthMode.LOGIN -> {
+                isLoading = true
+                val emailSnap = email
+                val passSnap = password
+                scope.launch {
+                    val result = withContext(Dispatchers.Default) {
+                        accountStore.logIn(emailSnap, passSnap)
+                    }
+                    isLoading = false
+                    when (result) {
+                        is AuthResult.Success -> onAuthSuccess(result.account)
+                        is AuthResult.Error -> errorMessage = result.message
+                    }
+                }
+            }
+
+            AuthMode.SIGN_UP -> {
+                val validationError = accountStore.validateSignUpInput(email, password, confirmPassword, username)
+                if (validationError != null) {
+                    errorMessage = validationError
+                    return
+                }
+                val normalizedPhone = normalizePhoneNumber(countryCode, phoneInput)
+                if (normalizedPhone == null) {
+                    errorMessage = "Please enter a valid phone number (required)."
+                    return
+                }
+                val activity = context.findActivity()
+                if (activity == null) {
+                    errorMessage = "Unable to start SMS verification from this screen."
+                    return
+                }
+                val emailSnap = email
+                val passSnap = password
+                val confirmSnap = confirmPassword
+                val userSnap = username
+                isLoading = true
+                PhoneVerificationHelper.sendVerificationCode(
+                    activity = activity,
+                    e164Phone = normalizedPhone
+                ) { state ->
+                    when (state) {
+                        PhoneAuthState.Sending -> isLoading = true
+                        is PhoneAuthState.CodeSent -> {
+                            isLoading = false
+                            pendingVerification = PendingCodeVerification.SignUp(
+                                phoneNumber = state.phoneNumber,
+                                verificationId = state.verificationId,
+                                resendToken = state.resendToken,
+                                email = emailSnap,
+                                password = passSnap,
+                                confirmPassword = confirmSnap,
+                                username = userSnap
+                            )
+                        }
+                        is PhoneAuthState.Verified -> {
+                            scope.launch {
+                                val res = withContext(Dispatchers.Default) {
+                                    accountStore.signUp(
+                                        rawEmail = emailSnap,
+                                        password = passSnap,
+                                        confirmPassword = confirmSnap,
+                                        rawUsername = userSnap,
+                                        rawPhoneNumber = state.phoneNumber,
+                                        isPhoneVerified = true
+                                    )
+                                }
+                                isLoading = false
+                                when (res) {
+                                    is AuthResult.Success -> onAuthSuccess(res.account)
+                                    is AuthResult.Error -> errorMessage = res.message
+                                }
+                            }
+                        }
+                        is PhoneAuthState.Error -> {
+                            isLoading = false
+                            errorMessage = state.message
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            AuthMode.PHONE -> {
+                val normalizedPhone = normalizePhoneNumber(countryCode, phoneInput)
+                if (normalizedPhone == null) {
+                    errorMessage = "Please enter a valid phone number (required)."
+                    return
+                }
+                val activity = context.findActivity()
+                if (activity == null) {
+                    errorMessage = "Unable to start SMS verification from this screen."
+                    return
+                }
+                val userSnap = username
+                isLoading = true
+                PhoneVerificationHelper.sendVerificationCode(
+                    activity = activity,
+                    e164Phone = normalizedPhone
+                ) { state ->
+                    when (state) {
+                        PhoneAuthState.Sending -> isLoading = true
+                        is PhoneAuthState.CodeSent -> {
+                            isLoading = false
+                            pendingVerification = PendingCodeVerification.PhoneLogin(
+                                phoneNumber = state.phoneNumber,
+                                verificationId = state.verificationId,
+                                resendToken = state.resendToken,
+                                username = userSnap
+                            )
+                        }
+                        is PhoneAuthState.Verified -> {
+                            scope.launch {
+                                val res = withContext(Dispatchers.Default) {
+                                    accountStore.signInOrCreateWithVerifiedPhone(state.phoneNumber, userSnap)
+                                }
+                                isLoading = false
+                                when (res) {
+                                    is AuthResult.Success -> onAuthSuccess(res.account)
+                                    is AuthResult.Error -> errorMessage = res.message
+                                }
+                            }
+                        }
+                        is PhoneAuthState.Error -> {
+                            isLoading = false
+                            errorMessage = state.message
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -161,10 +365,9 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Glowing Liquid Glass Mascot Halo
             Box(
                 modifier = Modifier
-                    .size(104.dp)
+                    .size(100.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -198,13 +401,13 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                GlassBadge(text = "FULL MARK • v6.0", accent = GlacierCyan)
+                GlassBadge(text = "FULL MARK • v7.0", accent = GlacierCyan)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = when (mode) {
                         AuthMode.LOGIN -> "Welcome Back"
                         AuthMode.SIGN_UP -> "Create Account"
-                        AuthMode.PHONE -> "Phone Verification"
+                        AuthMode.PHONE -> "Phone Sign In"
                     },
                     style = MaterialTheme.typography.headlineLarge,
                     color = IceWhite,
@@ -213,8 +416,8 @@ fun AuthScreen(
                 Text(
                     text = when (mode) {
                         AuthMode.LOGIN -> "Log in with your email and password to continue studying."
-                        AuthMode.SIGN_UP -> "Sign up with your email, password, and optional phone code."
-                        AuthMode.PHONE -> "Enter your phone number to receive a 6-digit SMS verification code."
+                        AuthMode.SIGN_UP -> "Enter your email, password, and phone number to get a code."
+                        AuthMode.PHONE -> "Enter your phone number to receive a 6-digit SMS code."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MistSecondary,
@@ -222,7 +425,6 @@ fun AuthScreen(
                 )
             }
 
-            // Main Liquid Glass Auth Card
             LiquidGlassCard(
                 elevated = true,
                 cornerRadius = 28.dp,
@@ -235,7 +437,6 @@ fun AuthScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Log In / Sign Up segmented toggle
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -279,7 +480,6 @@ fun AuthScreen(
                                     .clickable(enabled = !isLoading) {
                                         mode = entry
                                         errorMessage = null
-                                        if (entry == AuthMode.LOGIN) phoneAuthState = PhoneAuthState.Idle
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -307,6 +507,7 @@ fun AuthScreen(
                                     label = { Text("Username (optional)") },
                                     leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
                                     singleLine = true,
+                                    enabled = !isLoading,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     shape = RoundedCornerShape(18.dp),
                                     colors = fieldColors,
@@ -316,24 +517,14 @@ fun AuthScreen(
                                 )
                             }
 
-                            if (activeMode == AuthMode.PHONE) {
-                                PhoneVerificationSection(
-                                    countryCode = countryCode,
-                                    onCountryCodeChange = { countryCode = it },
-                                    phoneInput = phoneInput,
-                                    onPhoneInputChange = { phoneInput = it; errorMessage = null },
-                                    phoneAuthState = phoneAuthState,
-                                    onStateChange = { phoneAuthState = it },
-                                    isOptionalLabel = false,
-                                    verifyButtonLabel = "Verify Code & Enter"
-                                )
-                            } else {
+                            if (activeMode == AuthMode.LOGIN || activeMode == AuthMode.SIGN_UP) {
                                 OutlinedTextField(
                                     value = email,
                                     onValueChange = { email = it; errorMessage = null },
                                     label = { Text("Email") },
                                     leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
                                     singleLine = true,
+                                    enabled = !isLoading,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Email,
                                         imeAction = ImeAction.Next
@@ -362,6 +553,7 @@ fun AuthScreen(
                                     },
                                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                     singleLine = true,
+                                    enabled = !isLoading,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.Password,
                                         imeAction = if (activeMode == AuthMode.LOGIN) ImeAction.Done else ImeAction.Next
@@ -372,43 +564,103 @@ fun AuthScreen(
                                         .fillMaxWidth()
                                         .testTag("auth_password_input")
                                 )
+                            }
 
-                                if (activeMode == AuthMode.SIGN_UP) {
-                                    OutlinedTextField(
-                                        value = confirmPassword,
-                                        onValueChange = { confirmPassword = it; errorMessage = null },
-                                        label = { Text("Confirm Password") },
-                                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                                        trailingIcon = {
-                                            IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
-                                                Icon(
-                                                    imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                    contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
+                            if (activeMode == AuthMode.SIGN_UP) {
+                                OutlinedTextField(
+                                    value = confirmPassword,
+                                    onValueChange = { confirmPassword = it; errorMessage = null },
+                                    label = { Text("Confirm Password") },
+                                    leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                                    trailingIcon = {
+                                        IconButton(onClick = { showConfirmPassword = !showConfirmPassword }) {
+                                            Icon(
+                                                imageVector = if (showConfirmPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                contentDescription = if (showConfirmPassword) "Hide confirm password" else "Show confirm password"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_confirm_password_input")
+                                )
+                            }
+
+                            // Required Phone Number row (Sign Up & Phone modes)
+                            if (activeMode == AuthMode.SIGN_UP || activeMode == AuthMode.PHONE) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box {
+                                        Row(
+                                            modifier = Modifier
+                                                .heightIn(min = 56.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(Color.White.copy(alpha = 0.06f))
+                                                .border(1.dp, GlassRimMid, RoundedCornerShape(18.dp))
+                                                .testTag("phone_country_code_button")
+                                                .clickable(enabled = !isLoading) { countryMenuExpanded = true }
+                                                .padding(start = 12.dp, end = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = countryCode,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = IceWhite
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowDropDown,
+                                                contentDescription = "Select country code",
+                                                tint = MistSecondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = countryMenuExpanded,
+                                            onDismissRequest = { countryMenuExpanded = false }
+                                        ) {
+                                            COMMON_COUNTRY_CODES.forEach { option ->
+                                                DropdownMenuItem(
+                                                    text = { Text(option.label) },
+                                                    onClick = {
+                                                        countryCode = option.code
+                                                        countryMenuExpanded = false
+                                                    }
                                                 )
                                             }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = phoneInput,
+                                        onValueChange = { value ->
+                                            phoneInput = value.filter { it.isDigit() || it in listOf('+', ' ', '-', '(', ')') }
+                                            errorMessage = null
                                         },
-                                        visualTransformation = if (showConfirmPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                        label = { Text("Phone Number") },
+                                        leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
                                         singleLine = true,
+                                        enabled = !isLoading,
                                         keyboardOptions = KeyboardOptions(
-                                            keyboardType = KeyboardType.Password,
-                                            imeAction = ImeAction.Next
+                                            keyboardType = KeyboardType.Phone,
+                                            imeAction = ImeAction.Done
                                         ),
                                         shape = RoundedCornerShape(18.dp),
                                         colors = fieldColors,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("auth_confirm_password_input")
-                                    )
-
-                                    PhoneVerificationSection(
-                                        countryCode = countryCode,
-                                        onCountryCodeChange = { countryCode = it },
-                                        phoneInput = phoneInput,
-                                        onPhoneInputChange = { phoneInput = it; errorMessage = null },
-                                        phoneAuthState = phoneAuthState,
-                                        onStateChange = { phoneAuthState = it },
-                                        isOptionalLabel = true,
-                                        verifyButtonLabel = "Verify Code"
+                                            .weight(1f)
+                                            .testTag("auth_phone_input")
                                     )
                                 }
                             }
@@ -416,99 +668,82 @@ fun AuthScreen(
                     }
 
                     if (errorMessage != null) {
-                        LiquidGlassCard(
-                            cornerRadius = 14.dp,
-                            accentTint = CoralRose,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ErrorGlassBg)
+                                .border(1.dp, CoralRose.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = CoralRose,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(18.dp)
+                            )
                             Text(
                                 text = errorMessage.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = CoralRose,
-                                modifier = Modifier.padding(12.dp)
+                                color = IceWhite,
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
 
-                    // Primary submit button (Email Login / Sign Up modes; Phone mode submits via Verify Code)
-                    if (mode != AuthMode.PHONE) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism, PeriwinkleIris)))
-                                .border(1.2.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                                .testTag(if (mode == AuthMode.LOGIN) "email_login_button" else "email_signup_button")
-                                .clickable(enabled = !isLoading) {
-                                    errorMessage = null
-                                    isLoading = true
-                                    val currentMode = mode
-                                    val emailSnap = email
-                                    val passSnap = password
-                                    val confirmSnap = confirmPassword
-                                    val userSnap = username
-                                    val verifiedPhone = (phoneAuthState as? PhoneAuthState.Verified)?.phoneNumber
-                                    val phoneSnap = verifiedPhone ?: phoneInput.trim()
-                                    val phoneVerifiedSnap = verifiedPhone != null
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.Default) {
-                                            if (currentMode == AuthMode.LOGIN) {
-                                                accountStore.logIn(emailSnap, passSnap)
-                                            } else {
-                                                accountStore.signUp(
-                                                    rawEmail = emailSnap,
-                                                    password = passSnap,
-                                                    confirmPassword = confirmSnap,
-                                                    rawUsername = userSnap,
-                                                    rawPhoneNumber = phoneSnap,
-                                                    isPhoneVerified = phoneVerifiedSnap
-                                                )
-                                            }
-                                        }
-                                        isLoading = false
-                                        when (result) {
-                                            is AuthResult.Success -> onAuthSuccess(result.account)
-                                            is AuthResult.Error -> errorMessage = result.message
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isLoading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        color = AbyssNight,
-                                        strokeWidth = 2.2.dp
-                                    )
-                                    Text(
-                                        text = if (mode == AuthMode.LOGIN) "Logging in..." else "Creating account...",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = AbyssNight
-                                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism, PeriwinkleIris)))
+                            .border(1.2.dp, Color.White.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                            .testTag(
+                                when (mode) {
+                                    AuthMode.LOGIN -> "email_login_button"
+                                    AuthMode.SIGN_UP -> "email_signup_button"
+                                    AuthMode.PHONE -> "send_verification_code_button"
                                 }
-                            } else {
+                            )
+                            .clickable(enabled = !isLoading) { handlePrimarySubmit() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = AbyssNight,
+                                    strokeWidth = 2.2.dp
+                                )
                                 Text(
-                                    text = if (mode == AuthMode.LOGIN) "Log In" else "Create Account",
+                                    text = if (mode == AuthMode.LOGIN) "Logging in..." else "Sending code...",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = AbyssNight
                                 )
                             }
+                        } else {
+                            Text(
+                                text = if (mode == AuthMode.LOGIN) "Log In" else "Send Verification Code",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = AbyssNight
+                            )
                         }
                     }
 
-                    // Switch mode convenience link
                     Box(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = when (mode) {
-                                AuthMode.LOGIN -> "Prefer SMS code? Sign in with Phone"
+                                AuthMode.LOGIN -> "Don't have an account? Sign Up"
                                 AuthMode.SIGN_UP -> "Already have an account? Log In"
                                 AuthMode.PHONE -> "Use Email & Password instead"
                             },
@@ -518,7 +753,7 @@ fun AuthScreen(
                                 .clip(RoundedCornerShape(999.dp))
                                 .clickable(enabled = !isLoading) {
                                     mode = when (mode) {
-                                        AuthMode.LOGIN -> AuthMode.PHONE
+                                        AuthMode.LOGIN -> AuthMode.SIGN_UP
                                         AuthMode.SIGN_UP -> AuthMode.LOGIN
                                         AuthMode.PHONE -> AuthMode.LOGIN
                                     }
@@ -544,10 +779,10 @@ fun AuthScreen(
             }
 
             Text(
-                text = if (mode == AuthMode.PHONE) {
-                    "SMS verification codes are sent via Firebase Phone Auth."
-                } else {
+                text = if (mode == AuthMode.LOGIN) {
                     "Passwords are salted and hashed securely on your device."
+                } else {
+                    "A 6-digit SMS code will be sent to verify your phone number."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateMuted,

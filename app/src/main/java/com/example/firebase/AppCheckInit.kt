@@ -164,20 +164,3 @@ fun formatAiErrorMessage(error: Throwable): String {
         else -> "Firebase App Check token is invalid ($activeAppCheckProvider). Check network/time settings and try again.$detail"
     }
 }
-
-fun formatPhoneAuthAppCheckMessage(isOptionalSignUp: Boolean): String {
-    val detail = lastAppCheckRefreshError?.takeIf { it.isNotBlank() }?.let { "\nDetail: $it" }.orEmpty()
-    val signUpTip = if (isOptionalSignUp) {
-        "\n\nTip: You can tap Create Account below to sign up with Email & Password right now."
-    } else {
-        "\n\nTip: You can switch to Log In / Sign Up to use Email & Password while you finish setup."
-    }
-    return when (activeAppCheckProvider) {
-        "debug-fallback" ->
-            "SMS check failed: App Check key is missing in this APK build (provider: debug-fallback). Push the latest firebase_applet_config.xml to GitHub and rebuild Full-Mark.apk.$detail$signUpTip"
-        "missing-recaptcha-key" ->
-            "SMS check failed: reCAPTCHA site key is missing in this release APK. Ensure firebase_applet_config.xml is pushed to GitHub and rebuild.$detail$signUpTip"
-        else ->
-            "SMS verification was blocked by Firebase App Check (provider: $activeAppCheckProvider).$detail\n\nTo fix in Firebase Console (gen-lang-client-0228878730):\n1. App Check → APIs → Authentication → set to Unenforced (or register your provider/debug token).\n2. Authentication → Sign-in method → enable Phone (Blaze plan needed for real SMS, or add test numbers).$signUpTip"
-    }
-}
