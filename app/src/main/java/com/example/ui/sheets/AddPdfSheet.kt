@@ -90,6 +90,7 @@ fun AddPdfSheet(
     val totalPages = state.totalSelectedPdfPages
     val isCombinedValid = pdfs.isNotEmpty() &&
         !state.hasOversizedPdf &&
+        !state.hasInvalidPdf &&
         totalBytes <= MAX_TOTAL_INLINE_PDF_BYTES
 
     var subjectHint by remember { mutableStateOf("") }
@@ -157,7 +158,7 @@ fun AddPdfSheet(
                             text = if (isMerge) {
                                 "Adds 1 or more PDFs without losing progress"
                             } else {
-                                "Pick 1 or multiple PDFs for the same subject • No login"
+                                "Pick 1 or multiple PDFs for the same subject"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary
@@ -246,7 +247,8 @@ fun AddPdfSheet(
                     }
 
                     pdfs.forEachIndexed { index, pdf ->
-                        val itemAccent = if (pdf.isTooLargeForInline) CoralRose else AuroraMint
+                        val hasIssue = pdf.isTooLargeForInline || pdf.validationError != null || pdf.pdfBytes == null
+                        val itemAccent = if (hasIssue) CoralRose else AuroraMint
                         LiquidGlassCard(
                             cornerRadius = 20.dp,
                             accentTint = itemAccent,
@@ -289,12 +291,12 @@ fun AddPdfSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = buildString {
+                                        text = pdf.validationError ?: buildString {
                                             append(PdfHelper.formatFileSize(pdf.fileSizeBytes))
                                             if (pdf.pageCount > 0) append(" • ${pdf.pageCount} pages")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MistSecondary
+                                        color = if (hasIssue) CoralRose else MistSecondary
                                     )
                                 }
                                 IconButton(

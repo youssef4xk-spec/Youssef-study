@@ -54,8 +54,8 @@ class StudyRepository(private val dao: StudyDao) {
         dao.clearPlanMeta()
     }
 
-    suspend fun addCoachMessage(role: String, content: String) {
-        dao.insertCoachMessage(
+    suspend fun addCoachMessage(role: String, content: String): Long {
+        return dao.insertCoachMessage(
             CoachMessageEntity(
                 role = role,
                 content = content

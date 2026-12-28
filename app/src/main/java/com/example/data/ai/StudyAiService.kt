@@ -342,12 +342,16 @@ class StudyAiService {
             Keep titles sharp and scannable (4 to 7 words).
         """.trimIndent()
 
+        val validPdfs = pdfs.filter { it.pdfBytes != null && it.pdfBytes.isNotEmpty() }
+        if (validPdfs.isEmpty()) {
+            throw IllegalStateException("No readable PDF data was attached. Please re-select your PDF file(s).")
+        }
+
         val requestContent: Content = content {
-            pdfs.forEachIndexed { index, payload ->
-                payload.pdfBytes?.let { bytes ->
-                    text("Attached PDF ${index + 1} of ${pdfs.size}: ${payload.fileName}")
-                    inlineData(bytes, "application/pdf")
-                }
+            validPdfs.forEachIndexed { index, payload ->
+                val bytes = payload.pdfBytes ?: return@forEachIndexed
+                text("Attached PDF ${index + 1} of ${validPdfs.size}: ${payload.fileName}")
+                inlineData(bytes, "application/pdf")
             }
             text(promptInstructions)
         }
@@ -692,8 +696,8 @@ class StudyAiService {
             }
         )
 
-        recentMessages.takeLast(8).forEach { msg ->
-            history.add(content(msg.role) { text(msg.content) })
+        normalizeCoachHistory(recentMessages).forEach { (role, text) ->
+            history.add(content(role) { text(text) })
         }
 
         val outgoingContent: Content = content("user") {
@@ -799,5 +803,48 @@ class StudyAiService {
             WebSourceLink(title = webLabel, url = "https://www.google.com/search?q=$encoded"),
             WebSourceLink(title = imgLabel, url = "https://www.google.com/search?tbm=isch&q=$encoded")
         )
+    }
+
+    companion object {
+        /**
+         * Ensures chat history strictly alternates user -> model turns and ends on a model turn
+         * before sending the next user message, avoiding Gemini API turn-order rejections.
+         */
+        internal fun normalizeCoachHistory(
+            messages: List<CoachMessageEntity>,
+            maxTurns: Int = 8
+        ): List<Pair<String, String>> {
+            val cleaned = mutableListOf<Pair<String, String>>()
+            for (msg in messages.takeLast(maxTurns * 2)) {
+                val role = if (msg.role == "model") "model" else "user"
+                val text = msg.content.trim()
+                if (text.isEmpty()) continue
+                if (cleaned.isEmpty()) {
+                    if (role == "user") {
+                        cleaned.add(role to text)
+                    }
+                    continue
+                }
+                val last = cleaned.last()
+                if (last.first == role) {
+                    cleaned[cleaned.lastIndex] = role to "${last.second}\n$text"
+                } else {
+                    cleaned.add(role to text)
+                }
+            }
+            // Drop any dangling trailing user turn so the outgoing message never creates user -> user
+            while (cleaned.isNotEmpty() && cleaned.last().first != "model") {
+                cleaned.removeAt(cleaned.lastIndex)
+            }
+            return if (cleaned.size > maxTurns) {
+                val sliced = cleaned.takeLast(maxTurns).toMutableList()
+                while (sliced.isNotEmpty() && sliced.first().first != "user") {
+                    sliced.removeAt(0)
+                }
+                sliced
+            } else {
+                cleaned
+            }
+        }
     }
 }

@@ -203,6 +203,7 @@ data class StudyUiState(
     val totalSelectedPdfBytes: Long get() = selectedPdfs.sumOf { it.fileSizeBytes }
     val totalSelectedPdfPages: Int get() = selectedPdfs.sumOf { it.pageCount }
     val hasOversizedPdf: Boolean get() = selectedPdfs.any { it.isTooLargeForInline }
+    val hasInvalidPdf: Boolean get() = selectedPdfs.any { it.validationError != null || it.pdfBytes == null || it.pdfBytes.isEmpty() }
     val existingSubjects: List<String>
         get() = books.map { it.subject.trim() }.filter { it.isNotEmpty() }.distinct()
     val completedCount: Int get() = tasks.count { it.isCompleted }

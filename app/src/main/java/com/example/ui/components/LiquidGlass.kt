@@ -400,14 +400,15 @@ fun LiquidGlassChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    accent: Color = GlacierCyan
+    accent: Color = GlacierCyan,
+    enabled: Boolean = true
 ) {
     val shape = CircleShape
-    val bgColor = if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f)
+    val bgColor = if (selected) accent.copy(alpha = 0.24f) else Color.White.copy(alpha = if (enabled) 0.08f else 0.04f)
     val rim = if (selected) {
         Brush.linearGradient(listOf(Color.White.copy(alpha = 0.65f), accent.copy(alpha = 0.7f)))
     } else {
-        Brush.linearGradient(listOf(GlassRimMid, Color.White.copy(alpha = 0.06f)))
+        Brush.linearGradient(listOf(GlassRimMid.copy(alpha = if (enabled) 0.5f else 0.25f), Color.White.copy(alpha = 0.06f)))
     }
 
     Box(
@@ -416,14 +417,14 @@ fun LiquidGlassChip(
             .clip(shape)
             .background(bgColor)
             .border(1.dp, rim, shape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) IceWhite else MistSecondary
+            color = (if (selected) IceWhite else MistSecondary).copy(alpha = if (enabled) 1f else 0.5f)
         )
     }
 }

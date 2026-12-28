@@ -87,13 +87,17 @@ fun VerifyEmailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var resendSecondsLeft by remember { mutableIntStateOf(60) }
+    var resendSecondsLeft by remember { mutableIntStateOf(if (isSignUp) 60 else 0) }
     var isChecking by remember { mutableStateOf(false) }
     var isResending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember {
         mutableStateOf<String?>(
-            if (isSignUp) "Verification link sent to your email inbox." else "Please verify your email to continue."
+            if (isSignUp) {
+                "A fresh verification link was sent to your email inbox."
+            } else {
+                "Please verify your email to continue, or tap Send Verification Email below."
+            }
         )
     }
 
@@ -340,8 +344,9 @@ fun VerifyEmailScreen(
 
                     LiquidGlassSecondaryButton(
                         text = when {
-                            isResending -> "Resending..."
+                            isResending -> "Sending..."
                             resendSecondsLeft > 0 -> "Resend Email (${resendSecondsLeft}s)"
+                            !isSignUp -> "Send Verification Email"
                             else -> "Resend Verification Email"
                         },
                         icon = if (isResending) null else Icons.Rounded.Refresh,
@@ -364,7 +369,7 @@ fun VerifyEmailScreen(
             }
 
             Text(
-                text = "Firebase sends a secure verification link (not a 6-digit code) to confirm your email address.",
+                text = "Firebase automatically emails a brand-new unique one-time verification link every time you sign up or resend (replacing any previous link).",
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateMuted,
                 textAlign = TextAlign.Center

@@ -294,11 +294,14 @@ fun CoachFocusScreen(
             // Quick Prompt Chips
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isReplying = state.coachReplyState is CoachReplyState.Loading ||
+                        state.coachReplyState is CoachReplyState.Streaming
                     items(quickPrompts) { prompt ->
                         LiquidGlassChip(
                             label = prompt,
                             selected = false,
                             accent = SkyPrism,
+                            enabled = !isReplying,
                             onClick = { onSendCoachMessage(prompt) }
                         )
                     }
@@ -600,15 +603,26 @@ fun CoachFocusScreen(
                                 .testTag("coach_input_field")
                         )
 
+                        val isCoachBusy = state.coachReplyState is CoachReplyState.Loading ||
+                            state.coachReplyState is CoachReplyState.Streaming
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism)))
-                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                                .background(
+                                    Brush.linearGradient(
+                                        if (isCoachBusy) {
+                                            listOf(GlacierCyan.copy(alpha = 0.45f), SkyPrism.copy(alpha = 0.45f))
+                                        } else {
+                                            listOf(GlacierCyan, SkyPrism)
+                                        }
+                                    )
+                                )
+                                .border(1.dp, Color.White.copy(alpha = if (isCoachBusy) 0.28f else 0.55f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             IconButton(
+                                enabled = !isCoachBusy,
                                 onClick = {
                                     if (inputText.isNotBlank() || state.coachPendingImage != null) {
                                         onSendCoachMessage(inputText)
@@ -620,7 +634,7 @@ fun CoachFocusScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = "Send question",
-                                    tint = AbyssNight,
+                                    tint = AbyssNight.copy(alpha = if (isCoachBusy) 0.5f else 1f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }

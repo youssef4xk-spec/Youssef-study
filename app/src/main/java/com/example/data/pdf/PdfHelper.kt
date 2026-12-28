@@ -15,7 +15,8 @@ data class SelectedPdfPayload(
     val fileSizeBytes: Long,
     val pageCount: Int,
     val pdfBytes: ByteArray?,
-    val isTooLargeForInline: Boolean
+    val isTooLargeForInline: Boolean,
+    val validationError: String? = null
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -24,7 +25,8 @@ data class SelectedPdfPayload(
         return fileName == other.fileName &&
             fileSizeBytes == other.fileSizeBytes &&
             pageCount == other.pageCount &&
-            isTooLargeForInline == other.isTooLargeForInline
+            isTooLargeForInline == other.isTooLargeForInline &&
+            validationError == other.validationError
     }
 
     override fun hashCode(): Int {
@@ -32,15 +34,34 @@ data class SelectedPdfPayload(
         result = 31 * result + fileSizeBytes.hashCode()
         result = 31 * result + pageCount
         result = 31 * result + isTooLargeForInline.hashCode()
+        result = 31 * result + (validationError?.hashCode() ?: 0)
         return result
     }
 }
 
 object PdfHelper {
+    private val PDF_MAGIC = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D) // "%PDF-"
+
+    internal fun hasPdfHeader(bytes: ByteArray): Boolean {
+        if (bytes.size < PDF_MAGIC.size) return false
+        val searchLimit = minOf(bytes.size - PDF_MAGIC.size, 1024)
+        for (start in 0..searchLimit) {
+            var match = true
+            for (i in PDF_MAGIC.indices) {
+                if (bytes[start + i] != PDF_MAGIC[i]) {
+                    match = false
+                    break
+                }
+            }
+            if (match) return true
+        }
+        return false
+    }
+
     suspend fun readPdf(context: Context, uri: Uri): SelectedPdfPayload = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         var fileName = "Study_Book.pdf"
-        var fileSize = 0L
+        var reportedSize = 0L
 
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { cursor ->
@@ -51,7 +72,7 @@ object PdfHelper {
                         cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { fileName = it }
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        fileSize = cursor.getLong(sizeIdx)
+                        reportedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
                     }
                 }
             }
@@ -62,9 +83,11 @@ object PdfHelper {
             } ?: 0
         }.getOrDefault(0)
 
-        val bytes: ByteArray? = if (fileSize in 1..MAX_INLINE_PDF_BYTES) {
-            resolver.openInputStream(uri)?.use { it.readBytes() }
-        } else if (fileSize == 0L) {
+        var exceededLimit = reportedSize > MAX_INLINE_PDF_BYTES
+        var actualReadSize = 0L
+        val bytes: ByteArray? = if (exceededLimit) {
+            null
+        } else {
             resolver.openInputStream(uri)?.use { input ->
                 val out = java.io.ByteArrayOutputStream()
                 val buffer = ByteArray(16 * 1024)
@@ -74,26 +97,32 @@ object PdfHelper {
                     if (read == -1) break
                     total += read
                     if (total > MAX_INLINE_PDF_BYTES) {
+                        exceededLimit = true
+                        actualReadSize = total.toLong()
                         return@use null
                     }
                     out.write(buffer, 0, read)
                 }
-                fileSize = total.toLong()
+                actualReadSize = total.toLong()
                 out.toByteArray()
             }
-        } else {
-            null
         }
 
-        val finalSize = if (fileSize > 0L) fileSize else (bytes?.size?.toLong() ?: 0L)
-        val tooLarge = bytes == null || bytes.size > MAX_INLINE_PDF_BYTES
+        val finalSize = maxOf(reportedSize, actualReadSize)
+        val validationError: String? = when {
+            exceededLimit -> "\"$fileName\" exceeds 18 MB (${formatFileSize(finalSize)}). Please remove it or use a compressed PDF."
+            bytes == null || bytes.isEmpty() -> "\"$fileName\" could not be read or is empty. Please pick another PDF."
+            !hasPdfHeader(bytes) -> "\"$fileName\" doesn't appear to be a valid PDF file."
+            else -> null
+        }
 
         SelectedPdfPayload(
             fileName = fileName,
             fileSizeBytes = finalSize,
             pageCount = pageCount,
-            pdfBytes = if (tooLarge) null else bytes,
-            isTooLargeForInline = tooLarge
+            pdfBytes = if (validationError == null) bytes else null,
+            isTooLargeForInline = exceededLimit,
+            validationError = validationError
         )
     }
 

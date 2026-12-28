@@ -206,25 +206,44 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val bitmap = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
+                    val resolver = getApplication<Application>().contentResolver
+                    val maxDim = 1280
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        return@withContext null
+                    }
+                    var sampleSize = 1
+                    while (bounds.outWidth / (sampleSize * 2) >= maxDim ||
+                        bounds.outHeight / (sampleSize * 2) >= maxDim
+                    ) {
+                        sampleSize *= 2
+                    }
+                    val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    val decoded = resolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, decodeOptions)
+                    } ?: return@withContext null
+
+                    if (decoded.width > maxDim || decoded.height > maxDim) {
+                        val ratio = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(
+                            decoded,
+                            (decoded.width * ratio).toInt().coerceAtLeast(1),
+                            (decoded.height * ratio).toInt().coerceAtLeast(1),
+                            true
+                        )
+                        if (scaled !== decoded) {
+                            decoded.recycle()
+                        }
+                        scaled
+                    } else {
+                        decoded
                     }
                 }
                 if (bitmap != null) {
-                    // Scale down very large camera photos safely so inline multimodal upload stays fast
-                    val maxDim = 1280
-                    val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
-                        val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
-                        android.graphics.Bitmap.createScaledBitmap(
-                            bitmap,
-                            (bitmap.width * ratio).toInt().coerceAtLeast(1),
-                            (bitmap.height * ratio).toInt().coerceAtLeast(1),
-                            true
-                        )
-                    } else {
-                        bitmap
-                    }
-                    _uiState.update { it.copy(coachPendingImage = scaled) }
+                    _uiState.update { it.copy(coachPendingImage = bitmap) }
                 } else {
                     _uiState.update { it.copy(statusBanner = "Could not load that photo.") }
                 }
@@ -257,13 +276,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Here is a visual diagram for: $clean"
                 }
-                repository.addCoachMessage("model", label)
-                delay(80L)
+                val targetId = repository.addCoachMessage("model", label)
                 _uiState.update { current ->
-                    val targetId = current.coachMessages.lastOrNull { it.role == "model" && it.content == label }?.id
                     current.copy(
                         coachImageGenState = VisualPhotoState.Idle,
-                        coachPhotosByMessage = if (targetId != null) {
+                        coachPhotosByMessage = if (targetId > 0L) {
                             current.coachPhotosByMessage + (targetId to bitmap)
                         } else {
                             current.coachPhotosByMessage
@@ -330,9 +347,17 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun validateSelectedPdfs(pdfs: List<SelectedPdfPayload>): String? {
         if (pdfs.isEmpty()) return null
+        val invalid = pdfs.firstOrNull { !it.validationError.isNullOrBlank() }
+        if (invalid != null) {
+            return invalid.validationError
+        }
         val oversized = pdfs.firstOrNull { it.isTooLargeForInline }
         if (oversized != null) {
             return "\"${oversized.fileName}\" exceeds 18 MB (${PdfHelper.formatFileSize(oversized.fileSizeBytes)}). Please remove it or use a compressed PDF."
+        }
+        val unreadable = pdfs.firstOrNull { it.pdfBytes == null || it.pdfBytes.isEmpty() }
+        if (unreadable != null) {
+            return "\"${unreadable.fileName}\" could not be read or is empty. Please remove it and pick another PDF."
         }
         val totalBytes = pdfs.sumOf { it.fileSizeBytes }
         if (totalBytes > MAX_TOTAL_INLINE_PDF_BYTES) {
@@ -837,7 +862,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendCoachMessage(prompt: String) {
-        val pendingImage = _uiState.value.coachPendingImage
+        val currentSnapshot = _uiState.value
+        if (currentSnapshot.coachReplyState is CoachReplyState.Loading ||
+            currentSnapshot.coachReplyState is CoachReplyState.Streaming
+        ) {
+            return
+        }
+        val pendingImage = currentSnapshot.coachPendingImage
         val clean = prompt.trim()
         if (clean.isEmpty() && pendingImage == null) return
         val displayPrompt = if (pendingImage != null) {
@@ -845,12 +876,18 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             clean
         }
-        val useSearch = _uiState.value.coachWebSearchEnabled
-        _uiState.update { it.copy(coachPendingImage = null, coachImageGenState = VisualPhotoState.Idle) }
+        val useSearch = currentSnapshot.coachWebSearchEnabled
+        val priorHistory = currentSnapshot.coachMessages.toList()
+        _uiState.update {
+            it.copy(
+                coachPendingImage = null,
+                coachImageGenState = VisualPhotoState.Idle,
+                coachReplyState = CoachReplyState.Loading
+            )
+        }
 
         viewModelScope.launch {
             repository.addCoachMessage("user", displayPrompt)
-            _uiState.update { it.copy(coachReplyState = CoachReplyState.Loading) }
             try {
                 ensureFirebaseReady()
                 val state = _uiState.value
@@ -863,23 +900,21 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         books = state.books,
                         tasks = state.tasks,
                         teacherLessons = state.teacherLessons,
-                        recentMessages = state.coachMessages,
+                        recentMessages = priorHistory,
                         onChunk = { partial ->
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
                         }
                     )
                 }
                 if (result.text.isNotBlank()) {
-                    repository.addCoachMessage("model", result.text)
-                    delay(80L)
+                    val msgId = repository.addCoachMessage("model", result.text)
                     _uiState.update { current ->
-                        val msgId = current.coachMessages.lastOrNull { it.role == "model" && it.content == result.text }?.id
                         var nextSources = current.coachSourcesByMessage
                         var nextNotes = current.coachNotesByMessage
-                        if (msgId != null && result.sources.isNotEmpty()) {
+                        if (msgId > 0L && result.sources.isNotEmpty()) {
                             nextSources = nextSources + (msgId to result.sources)
                         }
-                        if (msgId != null && !result.note.isNullOrBlank()) {
+                        if (msgId > 0L && !result.note.isNullOrBlank()) {
                             nextNotes = nextNotes + (msgId to result.note)
                         }
                         current.copy(
