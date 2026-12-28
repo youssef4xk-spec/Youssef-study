@@ -117,7 +117,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "FULL MARK • v8.0",
+                            text = "FULL MARK • v9.0",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )
@@ -191,7 +191,7 @@ fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = account.email.ifBlank { account.phoneNumber },
+                                    text = account.email,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MistSecondary,
                                     maxLines = 1,

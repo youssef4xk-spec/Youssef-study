@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -76,6 +75,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.auth.AuthResult
+import com.example.auth.EmailAuthHelper
 import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
@@ -315,12 +315,14 @@ fun ProfileScreen(
                                 color = IceWhite
                             )
                             Text(
-                                text = account.email.ifBlank { account.phoneNumber },
+                                text = account.email,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MistSecondary
                             )
-                            if (account.isPhoneVerified && account.phoneNumber.isNotBlank()) {
-                                GlassBadge(text = "PHONE VERIFIED", accent = AuroraMint)
+                            if (account.isEmailVerified) {
+                                GlassBadge(text = "EMAIL VERIFIED", accent = AuroraMint)
+                            } else {
+                                GlassBadge(text = "EMAIL UNVERIFIED", accent = CoralRose)
                             }
                         }
 
@@ -394,33 +396,17 @@ fun ProfileScreen(
                             Text("Profile Details", style = MaterialTheme.typography.titleMedium, color = IceWhite)
                         }
 
-                        if (account.email.isNotBlank()) {
-                            OutlinedTextField(
-                                value = account.email,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Email") },
-                                leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        if (account.phoneNumber.isNotBlank()) {
-                            OutlinedTextField(
-                                value = if (account.isPhoneVerified) "${account.phoneNumber} (Verified)" else account.phoneNumber,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Phone Number") },
-                                leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
+                        OutlinedTextField(
+                            value = if (account.isEmailVerified) "${account.email} (Verified)" else account.email,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Email") },
+                            leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         OutlinedTextField(
                             value = username,
@@ -494,10 +480,9 @@ fun ProfileScreen(
                 }
             }
 
-            // Change Password Card (for email & password accounts)
-            if (account.email.isNotBlank()) {
-                item {
-                    LiquidGlassCard(
+            // Change Password Card (updates Firebase Auth password)
+            item {
+                LiquidGlassCard(
                     cornerRadius = 24.dp,
                     accentTint = AuroraMint,
                     modifier = Modifier.fillMaxWidth()
@@ -603,23 +588,26 @@ fun ProfileScreen(
                                 val cur = currentPassword
                                 val next = newPassword
                                 val conf = confirmNewPassword
-                                scope.launch {
-                                    val res = withContext(Dispatchers.Default) {
-                                        accountStore.changePassword(account.id, cur, next, conf)
-                                    }
+                                val validationError = accountStore.validatePasswordChangeInput(cur, next, conf)
+                                if (validationError != null) {
                                     isUpdatingPassword = false
-                                    when (res) {
-                                        is AuthResult.Success -> {
-                                            currentPassword = ""
-                                            newPassword = ""
-                                            confirmNewPassword = ""
-                                            passwordIsError = false
-                                            passwordMessage = "Password updated securely!"
-                                        }
-                                        is AuthResult.Error -> {
-                                            passwordIsError = true
-                                            passwordMessage = res.message
-                                        }
+                                    passwordIsError = true
+                                    passwordMessage = validationError
+                                    return@LiquidGlassSecondaryButton
+                                }
+                                scope.launch {
+                                    val res = EmailAuthHelper.changePassword(context, account.email, cur, next)
+                                    isUpdatingPassword = false
+                                    res.onSuccess {
+                                        accountStore.updateLocalPasswordHashIfMatched(account.id, next)
+                                        currentPassword = ""
+                                        newPassword = ""
+                                        confirmNewPassword = ""
+                                        passwordIsError = false
+                                        passwordMessage = "Password updated in Firebase!"
+                                    }.onFailure { err ->
+                                        passwordIsError = true
+                                        passwordMessage = err.message ?: "Could not update password."
                                     }
                                 }
                             },
@@ -628,7 +616,6 @@ fun ProfileScreen(
                         )
                     }
                 }
-            }
             }
 
             // Study Preferences & Alarms

@@ -15,15 +15,11 @@
         },
         "email": {
           "type": "string",
-          "description": "Optional student email address (PII, owner/admin only)."
+          "description": "Student email address (PII, owner/admin only)."
         },
-        "phoneNumber": {
-          "type": "string",
-          "description": "Student E.164 phone number (PII, owner/admin only)."
-        },
-        "isPhoneVerified": {
+        "isEmailVerified": {
           "type": "boolean",
-          "description": "Whether the student verified their phone number via SMS OTP."
+          "description": "Whether the student verified their email address via Firebase email verification link."
         },
         "gradeOrGoal": {
           "type": "string",
@@ -39,7 +35,7 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["phone", "email_phone", "google"],
+          "enum": ["email", "google"],
           "description": "Sign-in method used when the profile was created."
         },
         "createdAt": {
@@ -53,7 +49,7 @@
           "description": "Server timestamp written via FieldValue.serverTimestamp() on every profile update."
         }
       },
-      "required": ["userId", "displayName", "phoneNumber", "isPhoneVerified", "provider", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "email", "isEmailVerified", "provider", "createdAt", "updatedAt"]
     }
   },
   "firestore": {

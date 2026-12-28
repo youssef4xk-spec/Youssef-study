@@ -23,11 +23,10 @@ function validProfile(uid, overrides = {}) {
     userId: uid,
     displayName: "Student Name",
     email: "student@example.com",
-    phoneNumber: "+201005877639",
-    isPhoneVerified: true,
+    isEmailVerified: true,
     gradeOrGoal: "Grade 12",
     bio: "Studying for full marks",
-    provider: "email_phone",
+    provider: "email",
     createdAt: past,
     updatedAt: past,
     ...overrides,
@@ -67,12 +66,13 @@ test("Unauthenticated user cannot read, list, or write profiles", async () => {
   );
 });
 
-test("Owner can create, read, update, and delete own email_phone and phone UserProfile", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+test("Owner can create, read, update, and delete own verified email UserProfile", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "student@example.com", email_verified: true })
+    .firestore();
   const ref = aliceDb.collection("users").doc(ALICE_UID);
-  const created = validProfile(ALICE_UID);
 
-  await assertSucceeds(ref.set(created));
+  await assertSucceeds(ref.set(validProfile(ALICE_UID)));
   await assertSucceeds(ref.get());
   await assertSucceeds(
     ref.update({
@@ -83,19 +83,28 @@ test("Owner can create, read, update, and delete own email_phone and phone UserP
     })
   );
   await assertSucceeds(ref.delete());
+});
 
-  // Phone-only profile also succeeds
-  await assertSucceeds(
-    ref.set(validProfile(ALICE_UID, { email: "", provider: "phone" }))
-  );
+test("Spoofed isEmailVerified=true is rejected when token email_verified is false", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "student@example.com", email_verified: false })
+    .firestore();
+  const ref = aliceDb.collection("users").doc(ALICE_UID);
+
+  await assertFails(ref.set(validProfile(ALICE_UID, { isEmailVerified: true })));
+  await assertSucceeds(ref.set(validProfile(ALICE_UID, { isEmailVerified: false })));
 });
 
 test("Cross-user PII isolation blocks Bob from reading or writing Alice profile", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true })
+    .firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true })
+    .firestore();
 
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID))
+    aliceDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID, { email: "alice@example.com" }))
   );
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(bobDb.collection("users").get());
@@ -107,13 +116,16 @@ test("Cross-user PII isolation blocks Bob from reading or writing Alice profile"
   );
 });
 
-test("Password fields, shadow fields, role escalation, and tampered timestamps are rejected", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+test("Password fields, phone fields, shadow fields, role escalation, and tampered timestamps are rejected", async () => {
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "student@example.com", email_verified: true })
+    .firestore();
   const ref = aliceDb.collection("users").doc(ALICE_UID);
 
   await assertFails(ref.set(validProfile(ALICE_UID, { password: "secret" })));
+  await assertFails(ref.set(validProfile(ALICE_UID, { phoneNumber: "+201005877639" })));
   await assertFails(ref.set(validProfile(ALICE_UID, { isAdmin: true })));
-  await assertFails(ref.set(validProfile(ALICE_UID, { provider: "facebook" })));
+  await assertFails(ref.set(validProfile(ALICE_UID, { provider: "phone" })));
   await assertFails(ref.set(validProfile(BOB_UID)));
   await assertFails(
     ref.set(validProfile(ALICE_UID, { createdAt: new Date(Date.now() + 60000) }))
@@ -128,14 +140,16 @@ test("Password fields, shadow fields, role escalation, and tampered timestamps a
   );
   await assertFails(
     ref.update({
-      provider: "phone",
+      provider: "google",
       updatedAt: new Date(Date.now() - 500),
     })
   );
 });
 
 test("Admin read requires verified email matching admin address", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "student@example.com", email_verified: true })
+    .firestore();
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).set(validProfile(ALICE_UID))
   );

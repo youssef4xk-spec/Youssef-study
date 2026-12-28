@@ -50,7 +50,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
-import com.example.auth.PhoneVerificationHelper
+import com.example.auth.EmailAuthHelper
 import com.example.firebase.configureAppCheck
 import com.example.ui.AppTab
 import com.example.ui.ExamSheetState
@@ -127,7 +127,7 @@ private fun FullMarkRoot() {
         } else {
             key(account.id) {
                 LaunchedEffect(account.id) {
-                    if (PhoneVerificationHelper.getCurrentPhoneUser(context) != null) {
+                    if (EmailAuthHelper.getCurrentUser(context) != null) {
                         FirestoreUserSync.upsertUserProfile(context, account)
                     }
                 }
@@ -139,7 +139,7 @@ private fun FullMarkRoot() {
                     onCloseProfile = { showProfile = false },
                     onAccountUpdated = { updated -> currentAccount = updated },
                     onSignOutClick = {
-                        PhoneVerificationHelper.signOut(context)
+                        EmailAuthHelper.signOut(context)
                         accountStore.signOut()
                         currentAccount = null
                         showProfile = false
