@@ -55,6 +55,7 @@ import com.example.ui.screens.YearPlanScreen
 import com.example.ui.sheets.AddPdfSheet
 import com.example.ui.sheets.InteractiveExamSheet
 import com.example.ui.sheets.TaskDetailSheet
+import com.example.ui.sheets.TeacherScheduleSheet
 import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.MistSecondary
@@ -116,12 +117,16 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                         state = state,
                         onAddPdfClick = viewModel::openAddPdfSheet,
                         onOpenYearPlan = { viewModel.selectTab(AppTab.YEAR) },
+                        onOpenTeacherSchedule = viewModel::openTeacherScheduleSheet,
                         onStartMockExam = viewModel::startMockExamFromBooks,
                         onToggleTask = viewModel::toggleTask,
                         onTaskClick = viewModel::openTaskDetail
                     )
                     AppTab.YEAR -> YearPlanScreen(
                         state = state,
+                        onSelectViewMode = viewModel::selectYearViewMode,
+                        onSelectCalendarDay = viewModel::selectCalendarDay,
+                        onOpenTeacherSchedule = viewModel::openTeacherScheduleSheet,
                         onSelectFilter = viewModel::selectFilter,
                         onToggleTask = viewModel::toggleTask,
                         onTaskClick = viewModel::openTaskDetail,
@@ -135,6 +140,10 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                     AppTab.COACH -> CoachFocusScreen(
                         state = state,
                         onSelectLanguage = viewModel::setPreferredLanguage,
+                        onToggleWebSearch = viewModel::toggleCoachWebSearch,
+                        onAttachPhoto = viewModel::attachCoachPhotoFromUri,
+                        onClearPendingPhoto = viewModel::clearCoachPendingImage,
+                        onGenerateCoachPhoto = viewModel::requestCoachDiagramPhoto,
                         onSelectFocusMinutes = viewModel::setFocusMinutes,
                         onToggleFocusTimer = viewModel::toggleFocusTimer,
                         onResetFocusTimer = viewModel::resetFocusTimer,
@@ -239,6 +248,20 @@ private fun YoussefStudyApp(viewModel: StudyViewModel = viewModel()) {
                 onUpdateEssayAnswer = viewModel::updateExamEssayAnswer,
                 onSubmitExam = viewModel::submitActiveExam,
                 onRetakeExam = viewModel::retakeActiveExam
+            )
+        }
+
+        if (state.showTeacherScheduleSheet) {
+            TeacherScheduleSheet(
+                teacherLessons = state.teacherLessons,
+                reminderSettings = state.reminderSettings,
+                parseState = state.teacherParseState,
+                onAddLesson = viewModel::addTeacherLesson,
+                onDeleteLesson = viewModel::deleteTeacherLesson,
+                onParseScheduleText = viewModel::parseAndAddTeacherSchedule,
+                onUpdateSettings = viewModel::updateReminderSettings,
+                onTestNotification = viewModel::testReminderNotification,
+                onDismiss = viewModel::dismissTeacherScheduleSheet
             )
         }
     }

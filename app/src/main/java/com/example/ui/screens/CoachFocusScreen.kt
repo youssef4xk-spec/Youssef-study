@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,13 +24,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -33,6 +46,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,20 +56,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.ui.CoachReplyState
+import com.example.ui.StudyLanguage
 import com.example.ui.StudyUiState
+import com.example.ui.VisualPhotoState
+import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassChip
 import com.example.ui.components.LiquidGlassSecondaryButton
 import com.example.ui.components.LiquidProgressRing
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
-import com.example.ui.StudyLanguage
 import com.example.ui.containsArabic
 import com.example.ui.theme.AbyssNight
 import com.example.ui.theme.AuroraMint
@@ -72,6 +90,10 @@ import com.example.ui.theme.SlateMuted
 fun CoachFocusScreen(
     state: StudyUiState,
     onSelectLanguage: (StudyLanguage) -> Unit,
+    onToggleWebSearch: () -> Unit,
+    onAttachPhoto: (Uri) -> Unit,
+    onClearPendingPhoto: () -> Unit,
+    onGenerateCoachPhoto: (String) -> Unit,
     onSelectFocusMinutes: (Int) -> Unit,
     onToggleFocusTimer: () -> Unit,
     onResetFocusTimer: () -> Unit,
@@ -79,17 +101,25 @@ fun CoachFocusScreen(
     onClearCoachHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onAttachPhoto(uri)
+    }
+
     val quickPrompts = if (state.preferredLanguage == StudyLanguage.ARABIC) {
         listOf(
             "اشرح لي الدرس القادم ببساطة",
-            "اعمل اختبار 5 أسئلة مع الإجابة",
-            "نصائح للحصول على الدرجة النهائية"
+            "ابحث في جوجل عن ملخص سهل",
+            "اعمل اختبار 5 أسئلة مع الإجابة"
         )
     } else {
         listOf(
             "اشرح لي الدرس القادم",
-            "اعمل اختبار 5 أسئلة",
+            "Search Google for examples",
             "What should I study today?",
             "Make a 5-question quiz"
         )
@@ -113,12 +143,12 @@ fun CoachFocusScreen(
             item {
                 Column {
                     Text(
-                        text = "FOCUS & AI TUTOR",
+                        text = "FOCUS, WEB & VISION TUTOR",
                         style = MaterialTheme.typography.labelMedium,
                         color = GlacierCyan
                     )
                     Text(
-                        text = "Study Coach",
+                        text = "Full Mark Coach",
                         style = MaterialTheme.typography.headlineLarge,
                         color = IceWhite
                     )
@@ -142,7 +172,7 @@ fun CoachFocusScreen(
                     ) {
                         LiquidProgressRing(
                             progress = timerProgress,
-                            size = 132.dp,
+                            size = 124.dp,
                             strokeWidth = 10.dp,
                             label = formattedTime,
                             subLabel = if (timer.isRunning) "FOCUSING" else "READY"
@@ -213,9 +243,12 @@ fun CoachFocusScreen(
                 }
             }
 
-            // Language selector for Arabic / English / Auto coaching
+            // Language + Google Search toggle row
             item {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -227,6 +260,12 @@ fun CoachFocusScreen(
                             onClick = { onSelectLanguage(lang) }
                         )
                     }
+                    LiquidGlassChip(
+                        label = if (state.coachWebSearchEnabled) "Google Search ON" else "Google Search OFF",
+                        selected = state.coachWebSearchEnabled,
+                        accent = PeriwinkleIris,
+                        onClick = onToggleWebSearch
+                    )
                 }
             }
 
@@ -249,11 +288,7 @@ fun CoachFocusScreen(
                 item {
                     LiquidGlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = if (state.hasPlan) {
-                                "Ask about any topic in your ${state.books.size} uploaded books, request a study quiz, or get help catching up on a week."
-                            } else {
-                                "Ask any study question right away—or upload a PDF book so I can coach you based on your exact syllabus."
-                            },
+                            text = "Ask anything in Arabic or English, turn on Google Search for web sources, attach a homework photo with the gallery icon, or tap the image icon to request a diagram photo.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary,
                             modifier = Modifier.padding(18.dp)
@@ -265,6 +300,10 @@ fun CoachFocusScreen(
             items(state.coachMessages, key = { it.id }) { message ->
                 val isUser = message.role == "user"
                 val isRtl = message.content.containsArabic()
+                val sources = state.coachSourcesByMessage[message.id].orEmpty()
+                val note = state.coachNotesByMessage[message.id]
+                val generatedPhoto = state.coachPhotosByMessage[message.id]
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
@@ -272,17 +311,68 @@ fun CoachFocusScreen(
                     LiquidGlassCard(
                         cornerRadius = 20.dp,
                         accentTint = if (isUser) GlacierCyan else PeriwinkleIris,
-                        modifier = Modifier.widthIn(max = 500.dp)
+                        modifier = Modifier.widthIn(max = 520.dp)
                     ) {
                         CompositionLocalProvider(
                             LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
                         ) {
-                            Text(
-                                text = message.content,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = IceWhite,
-                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = message.content,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = IceWhite
+                                )
+                                if (generatedPhoto != null) {
+                                    Image(
+                                        bitmap = generatedPhoto.asImageBitmap(),
+                                        contentDescription = "AI generated educational photo",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                }
+                                if (!note.isNullOrBlank()) {
+                                    Text(
+                                        text = note,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted
+                                    )
+                                }
+                                if (sources.isNotEmpty()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Public, contentDescription = null, tint = GlacierCyan, modifier = Modifier.size(14.dp))
+                                        Text("Sources:", style = MaterialTheme.typography.labelSmall, color = GlacierCyan)
+                                    }
+                                    sources.forEach { src ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(Color.White.copy(alpha = 0.07f))
+                                                .clickable { runCatching { uriHandler.openUri(src.url) } }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = GlacierCyan, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = src.title,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = IceWhite,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -297,13 +387,9 @@ fun CoachFocusScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    color = GlacierCyan,
-                                    strokeWidth = 2.dp
-                                )
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = GlacierCyan, strokeWidth = 2.dp)
                                 Text(
-                                    text = "Thinking through your plan...",
+                                    text = if (state.coachWebSearchEnabled) "Searching & thinking..." else "Thinking through your plan...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MistSecondary
                                 )
@@ -343,19 +429,114 @@ fun CoachFocusScreen(
                 CoachReplyState.Idle -> Unit
             }
 
-            // Input bar
+            // Coach diagram generation status
+            when (val imgState = state.coachImageGenState) {
+                VisualPhotoState.Loading -> {
+                    item {
+                        LiquidGlassCard(cornerRadius = 20.dp, accentTint = GlacierCyan) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = GlacierCyan, strokeWidth = 2.dp)
+                                Text("Generating study diagram photo (30–60s)...", style = MaterialTheme.typography.bodyMedium, color = MistSecondary)
+                            }
+                        }
+                    }
+                }
+                is VisualPhotoState.Error -> {
+                    item {
+                        LiquidGlassCard(cornerRadius = 20.dp, accentTint = CoralRose) {
+                            Text(
+                                text = imgState.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CoralRose,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                }
+                else -> Unit
+            }
+
+            // Attached photo preview chip
+            state.coachPendingImage?.let { bmp ->
+                item {
+                    LiquidGlassCard(cornerRadius = 18.dp, accentTint = AuroraMint) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Selected study photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                GlassBadge(text = "PHOTO ATTACHED", accent = AuroraMint)
+                                Text("Add a question or tap Send", style = MaterialTheme.typography.labelSmall, color = MistSecondary)
+                            }
+                            IconButton(onClick = onClearPendingPhoto) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove photo", tint = MistSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Multimodal Input Bar (Pick Photo + Ask for AI Diagram + Text + Send)
             item {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.testTag("coach_attach_photo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                            contentDescription = "Attach study photo",
+                            tint = GlacierCyan
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val topic = inputText.ifBlank {
+                                state.tasks.firstOrNull { !it.isCompleted }?.title ?: "Key study concept"
+                            }
+                            onGenerateCoachPhoto(topic)
+                            inputText = ""
+                        },
+                        enabled = state.coachImageGenState !is VisualPhotoState.Loading,
+                        modifier = Modifier.testTag("coach_generate_photo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Image,
+                            contentDescription = "Ask coach to send diagram photo",
+                            tint = PeriwinkleIris
+                        )
+                    }
+
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
                         placeholder = {
-                            Text("Ask your AI study coach...", color = SlateMuted)
+                            Text("Ask, search, or send photo...", color = SlateMuted)
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(999.dp),
@@ -375,7 +556,7 @@ fun CoachFocusScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(50.dp)
                             .clip(CircleShape)
                             .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism)))
                             .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
@@ -383,7 +564,7 @@ fun CoachFocusScreen(
                     ) {
                         IconButton(
                             onClick = {
-                                if (inputText.isNotBlank()) {
+                                if (inputText.isNotBlank() || state.coachPendingImage != null) {
                                     onSendCoachMessage(inputText)
                                     inputText = ""
                                 }
@@ -394,7 +575,7 @@ fun CoachFocusScreen(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "Send question",
                                 tint = AbyssNight,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

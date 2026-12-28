@@ -1,21 +1,28 @@
 package com.example.ui
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
+import com.example.data.local.ReminderSettings
+import com.example.data.local.SchedulePreferences
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyDatabase
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
+import com.example.data.local.TeacherLesson
 import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
 import com.example.data.pdf.SelectedPdfPayload
 import com.example.data.repository.StudyRepository
+import com.example.reminders.StudyReminderScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -42,6 +49,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private var timerJob: Job? = null
 
     init {
+        val loadedLessons = SchedulePreferences.loadTeacherLessons(application)
+        val loadedSettings = SchedulePreferences.loadReminderSettings(application)
+        _uiState.update {
+            it.copy(
+                teacherLessons = loadedLessons,
+                reminderSettings = loadedSettings
+            )
+        }
+        runCatching { StudyReminderScheduler.rescheduleAll(application) }
+
         viewModelScope.launch {
             repository.planMeta.collect { meta ->
                 _uiState.update { it.copy(planMeta = meta) }
@@ -75,6 +92,198 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectFilter(filter: TaskFilter) {
         _uiState.update { it.copy(activeFilter = filter) }
+    }
+
+    fun selectYearViewMode(mode: YearViewMode) {
+        _uiState.update { it.copy(yearViewMode = mode) }
+    }
+
+    fun selectCalendarDay(dayMillis: Long) {
+        _uiState.update { it.copy(selectedCalendarDayMillis = dayMillis) }
+    }
+
+    fun openTeacherScheduleSheet() {
+        _uiState.update {
+            it.copy(
+                showTeacherScheduleSheet = true,
+                teacherParseState = TeacherParseState.Idle
+            )
+        }
+    }
+
+    fun dismissTeacherScheduleSheet() {
+        _uiState.update {
+            it.copy(
+                showTeacherScheduleSheet = false,
+                teacherParseState = TeacherParseState.Idle
+            )
+        }
+    }
+
+    fun addTeacherLesson(lesson: TeacherLesson) {
+        val updated = _uiState.value.teacherLessons + lesson
+        SchedulePreferences.saveTeacherLessons(getApplication(), updated)
+        runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+        _uiState.update {
+            it.copy(
+                teacherLessons = updated,
+                statusBanner = "Added ${lesson.subject} lesson to your calendar & reminders."
+            )
+        }
+    }
+
+    fun deleteTeacherLesson(lessonId: String) {
+        val updated = _uiState.value.teacherLessons.filterNot { it.id == lessonId }
+        SchedulePreferences.saveTeacherLessons(getApplication(), updated)
+        runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+        _uiState.update { it.copy(teacherLessons = updated) }
+    }
+
+    fun parseAndAddTeacherSchedule(rawText: String) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(teacherParseState = TeacherParseState.Loading) }
+            try {
+                ensureFirebaseReady()
+                val parsed = runWithAppCheckRetry {
+                    aiService.parseTeacherScheduleFromText(clean, _uiState.value.preferredLanguage)
+                }
+                if (parsed.isEmpty()) {
+                    _uiState.update {
+                        it.copy(teacherParseState = TeacherParseState.Error("No lesson days/times found. Try adding subject, day, and time (e.g. Math Sun & Wed 5:00 PM)."))
+                    }
+                    return@launch
+                }
+                val updated = _uiState.value.teacherLessons + parsed
+                SchedulePreferences.saveTeacherLessons(getApplication(), updated)
+                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+                _uiState.update {
+                    it.copy(
+                        teacherLessons = updated,
+                        teacherParseState = TeacherParseState.Idle,
+                        statusBanner = "Added ${parsed.size} teacher lesson(s) to your calendar & alarms!"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Teacher schedule AI parse failed", e)
+                _uiState.update {
+                    it.copy(teacherParseState = TeacherParseState.Error(formatAiErrorMessage(e)))
+                }
+            }
+        }
+    }
+
+    fun updateReminderSettings(newSettings: ReminderSettings) {
+        SchedulePreferences.saveReminderSettings(getApplication(), newSettings)
+        runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+        _uiState.update { it.copy(reminderSettings = newSettings) }
+    }
+
+    fun testReminderNotification() {
+        val settings = _uiState.value.reminderSettings
+        val nextTask = _uiState.value.tasks.firstOrNull { !it.isCompleted }
+        val msg = if (nextTask != null) {
+            "Up next: ${nextTask.title} (${nextTask.estimatedMinutes} min)"
+        } else {
+            "Your Full Mark daily study reminders & alarms are working!"
+        }
+        StudyReminderScheduler.triggerImmediateTestReminder(getApplication(), settings.alarmStyle, msg)
+        _uiState.update {
+            it.copy(
+                statusBanner = if (settings.alarmStyle) "Test alarm sent!" else "Test notification sent!"
+            )
+        }
+    }
+
+    fun toggleCoachWebSearch() {
+        _uiState.update { it.copy(coachWebSearchEnabled = !it.coachWebSearchEnabled) }
+    }
+
+    fun attachCoachPhotoFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }
+                if (bitmap != null) {
+                    // Scale down very large camera photos safely so inline multimodal upload stays fast
+                    val maxDim = 1280
+                    val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+                        val ratio = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height)
+                        android.graphics.Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                            true
+                        )
+                    } else {
+                        bitmap
+                    }
+                    _uiState.update { it.copy(coachPendingImage = scaled) }
+                } else {
+                    _uiState.update { it.copy(statusBanner = "Could not load that photo.") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed decoding coach image", e)
+                _uiState.update { it.copy(statusBanner = "Could not read the selected photo.") }
+            }
+        }
+    }
+
+    fun clearCoachPendingImage() {
+        _uiState.update { it.copy(coachPendingImage = null) }
+    }
+
+    fun requestCoachDiagramPhoto(topicPrompt: String) {
+        val clean = topicPrompt.trim()
+        if (clean.isEmpty()) return
+        val language = _uiState.value.preferredLanguage
+        viewModelScope.launch {
+            _uiState.update { it.copy(coachImageGenState = VisualPhotoState.Loading) }
+            try {
+                ensureFirebaseReady()
+                val bitmap = runWithAppCheckRetry {
+                    mediaExamAi.generateCoachDiagramPhoto(clean, language)
+                }
+                val label = if (language == StudyLanguage.ARABIC) {
+                    "صورة توضيحية لـ: $clean"
+                } else {
+                    "Here is a visual diagram for: $clean"
+                }
+                repository.addCoachMessage("model", label)
+                delay(80L)
+                _uiState.update { current ->
+                    val targetId = current.coachMessages.lastOrNull { it.role == "model" && it.content == label }?.id
+                    current.copy(
+                        coachImageGenState = VisualPhotoState.Idle,
+                        coachPhotosByMessage = if (targetId != null) {
+                            current.coachPhotosByMessage + (targetId to bitmap)
+                        } else {
+                            current.coachPhotosByMessage
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Coach diagram generation failed", e)
+                _uiState.update {
+                    it.copy(
+                        coachImageGenState = VisualPhotoState.Error(
+                            if (isAppCheckError(e)) formatAiErrorMessage(e)
+                            else e.localizedMessage ?: "AI photo generation requires the Firebase Blaze plan."
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun setPreferredLanguage(language: StudyLanguage) {
@@ -234,6 +443,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         existingMeta = existingMeta,
                         existingBooks = currentBooks,
                         existingTasks = existingTasks,
+                        teacherLessons = _uiState.value.teacherLessons,
                         onProgressText = { progressMsg ->
                             _uiState.update {
                                 it.copy(
@@ -627,29 +837,57 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendCoachMessage(prompt: String) {
+        val pendingImage = _uiState.value.coachPendingImage
         val clean = prompt.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() && pendingImage == null) return
+        val displayPrompt = if (pendingImage != null) {
+            if (clean.isNotEmpty()) "📷 $clean" else "📷 Explain this photo"
+        } else {
+            clean
+        }
+        val useSearch = _uiState.value.coachWebSearchEnabled
+        _uiState.update { it.copy(coachPendingImage = null, coachImageGenState = VisualPhotoState.Idle) }
+
         viewModelScope.launch {
-            repository.addCoachMessage("user", clean)
+            repository.addCoachMessage("user", displayPrompt)
             _uiState.update { it.copy(coachReplyState = CoachReplyState.Loading) }
             try {
                 ensureFirebaseReady()
                 val state = _uiState.value
-                val reply = runWithAppCheckRetry {
-                    aiService.chatCoachStream(
+                val result = runWithAppCheckRetry {
+                    aiService.chatCoachWithExtras(
                         userMessage = clean,
+                        attachedImage = pendingImage,
+                        useGoogleSearch = useSearch,
                         language = state.preferredLanguage,
                         books = state.books,
                         tasks = state.tasks,
+                        teacherLessons = state.teacherLessons,
                         recentMessages = state.coachMessages,
                         onChunk = { partial ->
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
                         }
                     )
                 }
-                if (reply.isNotBlank()) {
-                    repository.addCoachMessage("model", reply)
-                    _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
+                if (result.text.isNotBlank()) {
+                    repository.addCoachMessage("model", result.text)
+                    delay(80L)
+                    _uiState.update { current ->
+                        val msgId = current.coachMessages.lastOrNull { it.role == "model" && it.content == result.text }?.id
+                        var nextSources = current.coachSourcesByMessage
+                        var nextNotes = current.coachNotesByMessage
+                        if (msgId != null && result.sources.isNotEmpty()) {
+                            nextSources = nextSources + (msgId to result.sources)
+                        }
+                        if (msgId != null && !result.note.isNullOrBlank()) {
+                            nextNotes = nextNotes + (msgId to result.note)
+                        }
+                        current.copy(
+                            coachReplyState = CoachReplyState.Idle,
+                            coachSourcesByMessage = nextSources,
+                            coachNotesByMessage = nextNotes
+                        )
+                    }
                 } else {
                     _uiState.update { it.copy(coachReplyState = CoachReplyState.Error("AI returned an empty reply.")) }
                 }

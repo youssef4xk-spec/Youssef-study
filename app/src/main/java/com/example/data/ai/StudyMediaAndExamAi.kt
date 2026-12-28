@@ -172,7 +172,7 @@ class StudyMediaAndExamAi {
         language: StudyLanguage
     ): InteractiveExam {
         val prompt = """
-            You are an expert exam designer inside "Youssef Study".
+            You are an expert exam designer inside "Full Mark".
             ${languageRule(language)}
             Build a rigorous, full-mark style interactive exam for:
             - Book: ${task.bookTitle} (${task.subject})
@@ -199,7 +199,7 @@ class StudyMediaAndExamAi {
         val topicsText = tasks.take(8).joinToString("\n") { "- ${it.title} (${it.chapterName})" }
 
         val prompt = """
-            You are an expert exam designer inside "Youssef Study".
+            You are an expert exam designer inside "Full Mark".
             ${languageRule(language)}
             Create a comprehensive interactive mock exam covering the student's study plan:
             Books:
@@ -300,7 +300,7 @@ class StudyMediaAndExamAi {
         }
 
         val prompt = """
-            You are a fair, encouraging teacher grading essay exam answers in "Youssef Study".
+            You are a fair, encouraging teacher grading essay exam answers in "Full Mark".
             $langNote
             Grade each essay answer carefully from 0 to maxPoints. If blank, give 0 and show the full-mark answer.
 
@@ -366,12 +366,40 @@ class StudyMediaAndExamAi {
         )
     }
 
+    suspend fun generateCoachDiagramPhoto(
+        topicPrompt: String,
+        language: StudyLanguage
+    ): Bitmap {
+        val labelLang = when (language) {
+            StudyLanguage.ARABIC -> "Arabic or minimal universal math/science symbols"
+            StudyLanguage.ENGLISH -> "concise crisp English labels"
+            StudyLanguage.AUTO -> if (topicPrompt.containsArabic()) "minimal clean symbols" else "concise English labels"
+        }
+        val prompt = """
+            Create a clear, high-resolution educational study diagram illustrating:
+            $topicPrompt
+            Visual style: sleek modern textbook infographic on a dark navy sapphire background (#081128) with luminous cyan, periwinkle, and mint vector-like visual elements, uncluttered and easy to read, using $labelLang.
+        """.trimIndent()
+
+        val bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
+            val response = visualImageModel.generateContent(prompt)
+            response.candidates.firstOrNull()
+                ?.content?.parts?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()
+                ?.image
+        }
+
+        return bitmap ?: throw IllegalStateException(
+            "No photo was returned. Note: AI photo generation requires Firebase Blaze billing enabled on the project."
+        )
+    }
+
     suspend fun generateNarratedLesson(
         task: StudyTaskEntity,
         language: StudyLanguage
     ): NarratedLesson {
         val prompt = """
-            You are an engaging visual teacher creating a short 4-scene animated lesson inside "Youssef Study".
+            You are an engaging visual teacher creating a short 4-scene animated lesson inside "Full Mark".
             ${languageRule(language)}
             Topic: ${task.title} (${task.chapterName})
             Book: ${task.bookTitle} (${task.subject})

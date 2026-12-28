@@ -1,0 +1,141 @@
+package com.example.data.local
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.UUID
+
+data class TeacherLesson(
+    val id: String = UUID.randomUUID().toString(),
+    val subject: String,
+    val teacherName: String = "",
+    val daysOfWeek: Set<Int>, // Calendar.SUNDAY (1) .. Calendar.SATURDAY (7)
+    val startHour: Int,       // 0..23
+    val startMinute: Int,     // 0..59
+    val durationMinutes: Int = 60,
+    val reminderMinutesBefore: Int = 20
+) {
+    val startTotalMinutes: Int get() = startHour * 60 + startMinute
+    val endTotalMinutes: Int get() = (startTotalMinutes + durationMinutes).coerceAtMost(24 * 60)
+}
+
+data class ReminderSettings(
+    val dailyEnabled: Boolean = true,
+    val alarmStyle: Boolean = false,
+    val dailyHour: Int = 16,
+    val dailyMinute: Int = 0,
+    val teacherRemindersEnabled: Boolean = true,
+    val planStartDateMillis: Long = defaultTodayStartMillis(),
+    val maxDailyStudyMinutes: Int = 120
+)
+
+fun defaultTodayStartMillis(): Long {
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+}
+
+object SchedulePreferences {
+    private const val PREFS_NAME = "full_mark_schedule_prefs"
+    private const val KEY_LESSONS = "teacher_lessons_json"
+    private const val KEY_DAILY_ENABLED = "reminder_daily_enabled"
+    private const val KEY_ALARM_STYLE = "reminder_alarm_style"
+    private const val KEY_DAILY_HOUR = "reminder_daily_hour"
+    private const val KEY_DAILY_MINUTE = "reminder_daily_minute"
+    private const val KEY_TEACHER_REMINDERS = "reminder_teacher_enabled"
+    private const val KEY_PLAN_START_MILLIS = "plan_start_millis"
+    private const val KEY_MAX_DAILY_MINS = "max_daily_study_mins"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadTeacherLessons(context: Context): List<TeacherLesson> {
+        val raw = prefs(context).getString(KEY_LESSONS, null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val daysArr = obj.optJSONArray("days") ?: JSONArray()
+                    val days = mutableSetOf<Int>()
+                    for (j in 0 until daysArr.length()) {
+                        val d = daysArr.optInt(j, -1)
+                        if (d in Calendar.SUNDAY..Calendar.SATURDAY) days.add(d)
+                    }
+                    if (days.isEmpty()) continue
+                    add(
+                        TeacherLesson(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            subject = obj.optString("subject").ifBlank { "Lesson" },
+                            teacherName = obj.optString("teacherName"),
+                            daysOfWeek = days,
+                            startHour = obj.optInt("startHour", 17).coerceIn(0, 23),
+                            startMinute = obj.optInt("startMinute", 0).coerceIn(0, 59),
+                            durationMinutes = obj.optInt("durationMinutes", 60).coerceIn(15, 240),
+                            reminderMinutesBefore = obj.optInt("reminderMinutesBefore", 20).coerceIn(0, 120)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTeacherLessons(context: Context, lessons: List<TeacherLesson>) {
+        val arr = JSONArray()
+        lessons.forEach { lesson ->
+            val daysArr = JSONArray()
+            lesson.daysOfWeek.sorted().forEach { daysArr.put(it) }
+            arr.put(
+                JSONObject().apply {
+                    put("id", lesson.id)
+                    put("subject", lesson.subject)
+                    put("teacherName", lesson.teacherName)
+                    put("days", daysArr)
+                    put("startHour", lesson.startHour)
+                    put("startMinute", lesson.startMinute)
+                    put("durationMinutes", lesson.durationMinutes)
+                    put("reminderMinutesBefore", lesson.reminderMinutesBefore)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_LESSONS, arr.toString()).apply()
+    }
+
+    fun loadReminderSettings(context: Context): ReminderSettings {
+        val p = prefs(context)
+        val storedStart = p.getLong(KEY_PLAN_START_MILLIS, 0L)
+        val startMillis = if (storedStart > 0L) {
+            storedStart
+        } else {
+            val today = defaultTodayStartMillis()
+            p.edit().putLong(KEY_PLAN_START_MILLIS, today).apply()
+            today
+        }
+        return ReminderSettings(
+            dailyEnabled = p.getBoolean(KEY_DAILY_ENABLED, true),
+            alarmStyle = p.getBoolean(KEY_ALARM_STYLE, false),
+            dailyHour = p.getInt(KEY_DAILY_HOUR, 16).coerceIn(0, 23),
+            dailyMinute = p.getInt(KEY_DAILY_MINUTE, 0).coerceIn(0, 59),
+            teacherRemindersEnabled = p.getBoolean(KEY_TEACHER_REMINDERS, true),
+            planStartDateMillis = startMillis,
+            maxDailyStudyMinutes = p.getInt(KEY_MAX_DAILY_MINS, 120).coerceIn(45, 360)
+        )
+    }
+
+    fun saveReminderSettings(context: Context, settings: ReminderSettings) {
+        prefs(context).edit()
+            .putBoolean(KEY_DAILY_ENABLED, settings.dailyEnabled)
+            .putBoolean(KEY_ALARM_STYLE, settings.alarmStyle)
+            .putInt(KEY_DAILY_HOUR, settings.dailyHour.coerceIn(0, 23))
+            .putInt(KEY_DAILY_MINUTE, settings.dailyMinute.coerceIn(0, 59))
+            .putBoolean(KEY_TEACHER_REMINDERS, settings.teacherRemindersEnabled)
+            .putLong(KEY_PLAN_START_MILLIS, settings.planStartDateMillis)
+            .putInt(KEY_MAX_DAILY_MINS, settings.maxDailyStudyMinutes.coerceIn(45, 360))
+            .apply()
+    }
+}

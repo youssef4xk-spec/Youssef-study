@@ -88,7 +88,7 @@ private data class NavTabItem(
 
 private val navItems = listOf(
     NavTabItem(AppTab.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home_tab"),
-    NavTabItem(AppTab.YEAR, "Year", Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_year_tab"),
+    NavTabItem(AppTab.YEAR, "Calendar", Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_year_tab"),
     NavTabItem(AppTab.BOOKS, "Books", Icons.Rounded.MenuBook, Icons.Outlined.MenuBook, "nav_books_tab"),
     NavTabItem(AppTab.COACH, "Coach", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_coach_tab")
 )

@@ -1,12 +1,16 @@
 package com.example.data.ai
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.local.CoachMessageEntity
+import com.example.data.local.DailyScheduleEngine
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
+import com.example.data.local.TeacherLesson
 import com.example.data.pdf.SelectedPdfPayload
 import com.example.ui.StudyLanguage
+import com.example.ui.WebSourceLink
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -16,9 +20,11 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -134,6 +140,28 @@ class StudyAiService {
         )
     }
 
+    private val teacherScheduleSchema = Schema.obj(
+        properties = mapOf(
+            "lessons" to Schema.array(
+                description = "Extracted recurring weekly teacher/tutor lessons",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "subject" to Schema.string(description = "Subject name"),
+                        "teacherName" to Schema.string(description = "Teacher name if mentioned, else empty"),
+                        "daysOfWeek" to Schema.array(
+                            items = Schema.integer(),
+                            description = "Days using Android Calendar numbering: 1=Sun, 2=Mon, 3=Tue, 4=Wed, 5=Thu, 6=Fri, 7=Sat"
+                        ),
+                        "startHour" to Schema.integer(description = "24-hour start hour 0..23"),
+                        "startMinute" to Schema.integer(description = "Start minute 0..59"),
+                        "durationMinutes" to Schema.integer(description = "Duration in minutes (default 60)"),
+                        "reminderMinutesBefore" to Schema.integer(description = "Reminder minutes before start (default 20)")
+                    )
+                )
+            )
+        )
+    )
+
     private val primaryCoachModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -145,6 +173,26 @@ class StudyAiService {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = textConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val webSearchCoachModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = textConfig(ThinkingLevel.LOW),
+            tools = listOf(Tool.googleSearch())
+        )
+    }
+
+    private val teacherScheduleParserModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = teacherScheduleSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
         )
     }
 
@@ -198,6 +246,7 @@ class StudyAiService {
         existingMeta: StudyPlanMetaEntity?,
         existingBooks: List<StudyBookEntity>,
         existingTasks: List<StudyTaskEntity>,
+        teacherLessons: List<TeacherLesson> = emptyList(),
         onProgressText: (String) -> Unit
     ): GeneratedBookPlan {
         require(pdfs.isNotEmpty()) { "At least one PDF is required." }
@@ -257,10 +306,13 @@ class StudyAiService {
         val sessionRange = if (isMultiPdf) "22 to 32" else "20 to 26"
 
         val promptInstructions = """
-            You are an expert academic strategist inside the "Youssef Study" app.
+            You are an expert academic strategist inside the "Full Mark" app.
             Analyze ${if (isMultiPdf) "ALL ${pdfs.size} attached PDF files for the same subject" else "the attached textbook PDF"} carefully (table of contents, units, chapters, key topics, exercises, assessments).
             $existingContext
             $multiPdfRule
+
+            Student's fixed weekly teacher/tutor lessons (schedule self-study around these):
+            ${DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)}
 
             Student preferences:
             - Uploaded file(s) (${pdfs.size} total):
@@ -456,7 +508,7 @@ class StudyAiService {
         onChunk: (String) -> Unit
     ): String {
         val prompt = """
-            You are a clear, encouraging tutor inside "Youssef Study".
+            You are a clear, encouraging tutor inside "Full Mark".
             ${languageTutorRule(language)}
             Prepare a compact, practical study guide for this scheduled session:
             - Book: ${task.bookTitle} (${task.subject})
@@ -495,7 +547,7 @@ class StudyAiService {
         onChunk: (String) -> Unit
     ): String {
         val prompt = """
-            You are an expert exam writer inside "Youssef Study".
+            You are an expert exam writer inside "Full Mark".
             ${languageTutorRule(language)}
             Create a focused 5-question practice quiz to help the student get full marks on this topic:
             - Book: ${task.bookTitle} (${task.subject})
@@ -527,14 +579,72 @@ class StudyAiService {
         }
     }
 
-    suspend fun chatCoachStream(
+    suspend fun parseTeacherScheduleFromText(
+        rawScheduleText: String,
+        language: StudyLanguage
+    ): List<TeacherLesson> {
+        val prompt = """
+            Extract all recurring weekly teacher/tutor lessons from the student's text below (it may be Arabic or English).
+            Use Android Calendar day numbers: 1=Sunday, 2=Monday, 3=Tuesday, 4=Wednesday, 5=Thursday, 6=Friday, 7=Saturday.
+            Convert Arabic day names accurately:
+            الأحد=1, الاثنين/الإثنين=2, الثلاثاء=3, الأربعاء=4, الخميس=5, الجمعة=6, السبت=7.
+            Convert 12-hour times (like 5pm / 5 مساءً / 10 صباحاً) into 24-hour startHour (0..23) and startMinute (0..59).
+            Default durationMinutes to 60 if not mentioned, and reminderMinutesBefore to 20.
+            Language hint: ${language.label}
+
+            Student schedule text:
+            $rawScheduleText
+        """.trimIndent()
+
+        val jsonStr = withTimeout(45_000L) {
+            teacherScheduleParserModel.generateContent(prompt).text.orEmpty()
+        }
+        if (jsonStr.isBlank()) throw IllegalStateException("AI could not read any lesson times from that text.")
+        val arr = JSONObject(jsonStr).optJSONArray("lessons")
+            ?: throw IllegalStateException("No teacher lessons found in that text.")
+
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val daysArr = obj.optJSONArray("daysOfWeek") ?: continue
+                val days = mutableSetOf<Int>()
+                for (j in 0 until daysArr.length()) {
+                    val d = daysArr.optInt(j, -1)
+                    if (d in Calendar.SUNDAY..Calendar.SATURDAY) days.add(d)
+                }
+                if (days.isEmpty()) continue
+                add(
+                    TeacherLesson(
+                        subject = obj.optString("subject").ifBlank { "Lesson ${i + 1}" },
+                        teacherName = obj.optString("teacherName"),
+                        daysOfWeek = days,
+                        startHour = obj.optInt("startHour", 17).coerceIn(0, 23),
+                        startMinute = obj.optInt("startMinute", 0).coerceIn(0, 59),
+                        durationMinutes = obj.optInt("durationMinutes", 60).coerceIn(15, 240),
+                        reminderMinutesBefore = obj.optInt("reminderMinutesBefore", 20).coerceIn(0, 120)
+                    )
+                )
+            }
+        }
+    }
+
+    data class CoachChatResult(
+        val text: String,
+        val sources: List<WebSourceLink> = emptyList(),
+        val note: String? = null
+    )
+
+    suspend fun chatCoachWithExtras(
         userMessage: String,
+        attachedImage: Bitmap?,
+        useGoogleSearch: Boolean,
         language: StudyLanguage,
         books: List<StudyBookEntity>,
         tasks: List<StudyTaskEntity>,
+        teacherLessons: List<TeacherLesson>,
         recentMessages: List<CoachMessageEntity>,
         onChunk: (String) -> Unit
-    ): String {
+    ): CoachChatResult {
         val completed = tasks.count { it.isCompleted }
         val total = tasks.size
         val bookSummary = if (books.isEmpty()) {
@@ -545,17 +655,20 @@ class StudyAiService {
         val nextUp = tasks.filter { !it.isCompleted }.take(5)
             .joinToString("\n") { "- W${it.weekNumber}: ${it.title} [${it.bookTitle}]" }
             .ifBlank { "All scheduled tasks complete!" }
+        val lessonsText = DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)
 
         val history = mutableListOf<Content>()
         history.add(
             content("user") {
                 text(
                     """
-                    System context for Youssef Study AI Coach:
+                    System context for Full Mark AI Coach:
                     ${languageTutorRule(language)}
-                    You support both Arabic and English study subjects seamlessly, including explanations and quizzes.
+                    You support Arabic and English seamlessly, including explanations, quizzes, photo problem-solving, and Google Search when enabled.
                     Uploaded books:
                     $bookSummary
+                    Teacher lessons schedule:
+                    $lessonsText
                     Progress: $completed / $total sessions completed.
                     Next upcoming sessions:
                     $nextUp
@@ -566,7 +679,7 @@ class StudyAiService {
         )
         history.add(
             content("model") {
-                text("Got it! I have your books and study schedule in mind and can explain lessons or make quizzes in Arabic or English.")
+                text("Got it! I have your Full Mark books, teacher lesson times, and schedule ready.")
             }
         )
 
@@ -574,13 +687,72 @@ class StudyAiService {
             history.add(content(msg.role) { text(msg.content) })
         }
 
-        return runWithFallback(
-            primary = primaryCoachModel,
-            fallback = fallbackCoachModel
-        ) { model ->
+        val outgoingContent: Content = content("user") {
+            if (attachedImage != null) {
+                image(attachedImage)
+            }
+            text(
+                userMessage.ifBlank {
+                    if (language == StudyLanguage.ARABIC) "اشرح لي هذه الصورة خطوة بخطوة"
+                    else "Please explain this study photo step by step."
+                }
+            )
+        }
+
+        // Try Google Search Grounding first when enabled
+        if (useGoogleSearch) {
+            try {
+                val response = withTimeout(50_000L) {
+                    val chat = webSearchCoachModel.startChat(history = history)
+                    chat.sendMessage(outgoingContent)
+                }
+                val replyText = response.text.orEmpty()
+                val sources = response.candidates.firstOrNull()
+                    ?.groundingMetadata
+                    ?.groundingChunks
+                    ?.mapNotNull { chunk ->
+                        val web = chunk.web ?: return@mapNotNull null
+                        val uri = web.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        WebSourceLink(
+                            title = web.title?.takeIf { it.isNotBlank() } ?: uri,
+                            url = uri
+                        )
+                    }
+                    ?.distinctBy { it.url }
+                    ?.take(5)
+                    .orEmpty()
+
+                if (replyText.isNotBlank()) {
+                    onChunk(replyText)
+                    return CoachChatResult(text = replyText, sources = sources)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty().lowercase()
+                if ("app check" in msg || "appcheck" in msg) throw e
+                Log.w(TAG, "Google Search grounding unavailable; falling back to standard coach", e)
+                val fallbackNote = "Google Search grounding requires the Firebase Blaze plan — answered directly from your study plan."
+                val text = runWithFallback(primaryCoachModel, fallbackCoachModel) { model ->
+                    val chat = model.startChat(history = history)
+                    val buffer = StringBuilder()
+                    chat.sendMessageStream(outgoingContent).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            buffer.append(delta)
+                            onChunk(buffer.toString())
+                        }
+                    }
+                    buffer.toString()
+                }
+                return CoachChatResult(text = text, sources = emptyList(), note = fallbackNote)
+            }
+        }
+
+        val text = runWithFallback(primaryCoachModel, fallbackCoachModel) { model ->
             val chat = model.startChat(history = history)
             val buffer = StringBuilder()
-            chat.sendMessageStream(userMessage).collect { chunk ->
+            chat.sendMessageStream(outgoingContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     buffer.append(delta)
@@ -589,5 +761,6 @@ class StudyAiService {
             }
             buffer.toString()
         }
+        return CoachChatResult(text = text)
     }
 }

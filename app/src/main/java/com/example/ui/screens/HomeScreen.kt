@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LibraryAdd
@@ -33,6 +35,9 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.runtime.remember
+import com.example.data.local.DailyScheduleEngine
+import com.example.data.local.defaultTodayStartMillis
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,11 +79,18 @@ fun HomeScreen(
     state: StudyUiState,
     onAddPdfClick: () -> Unit,
     onOpenYearPlan: () -> Unit,
+    onOpenTeacherSchedule: () -> Unit,
     onStartMockExam: () -> Unit,
     onToggleTask: (StudyTaskEntity) -> Unit,
     onTaskClick: (StudyTaskEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val todayMillis = remember { defaultTodayStartMillis() }
+    val todaySchedule = remember(state.tasks, state.teacherLessons, state.reminderSettings) {
+        val map = DailyScheduleEngine.buildScheduleMap(state.tasks, state.teacherLessons, state.reminderSettings)
+        DailyScheduleEngine.getScheduleForDate(todayMillis, map, state.teacherLessons)
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -96,9 +108,9 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "YOUSSEF STUDY",
+                            text = "FULL MARK • v2.0",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )
@@ -114,18 +126,22 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (state.hasPlan) {
-                        GlassBadge(
-                            text = "W${state.currentWeek}/${state.planMeta?.totalWeeks ?: 36}",
-                            accent = GlacierCyan
-                        )
-                    }
+                    LiquidGlassSecondaryButton(
+                        text = "Alarms",
+                        icon = Icons.Rounded.Alarm,
+                        onClick = onOpenTeacherSchedule,
+                        testTag = "home_alarms_icon_button"
+                    )
                 }
             }
 
             if (!state.hasPlan) {
                 item {
-                    EmptyHomeOnboarding(onAddPdfClick = onAddPdfClick)
+                    EmptyHomeOnboarding(
+                        onAddPdfClick = onAddPdfClick,
+                        onOpenCalendar = onOpenYearPlan,
+                        onOpenTeacherSchedule = onOpenTeacherSchedule
+                    )
                 }
             } else {
                 item {
@@ -135,6 +151,44 @@ fun HomeScreen(
                         onOpenYearPlan = onOpenYearPlan,
                         onStartMockExam = onStartMockExam
                     )
+                }
+
+                // Today's Calendar snapshot card
+                item {
+                    LiquidGlassCard(
+                        cornerRadius = 22.dp,
+                        accentTint = PeriwinkleIris,
+                        onClick = onOpenYearPlan,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                tint = GlacierCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Today • ${DailyScheduleEngine.fullDateLabel(todayMillis)}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = IceWhite
+                                )
+                                Text(
+                                    text = "${todaySchedule.studyTasks.size} study session(s) • ${todaySchedule.teacherLessons.size} teacher lesson(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MistSecondary
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Open calendar", tint = MistSecondary)
+                        }
+                    }
                 }
 
                 item {
@@ -153,7 +207,7 @@ fun HomeScreen(
                             color = IceWhite
                         )
                         Text(
-                            text = "Full Year",
+                            text = "Calendar",
                             style = MaterialTheme.typography.labelLarge,
                             color = GlacierCyan,
                             modifier = Modifier
@@ -180,7 +234,11 @@ fun HomeScreen(
 }
 
 @Composable
-private fun EmptyHomeOnboarding(onAddPdfClick: () -> Unit) {
+private fun EmptyHomeOnboarding(
+    onAddPdfClick: () -> Unit,
+    onOpenCalendar: () -> Unit,
+    onOpenTeacherSchedule: () -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         LiquidGlassCard(
             elevated = true,
@@ -225,13 +283,13 @@ private fun EmptyHomeOnboarding(onAddPdfClick: () -> Unit) {
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "Turn PDF books into a full-year plan",
+                    text = "Turn PDF books into a daily plan",
                     style = MaterialTheme.typography.headlineSmall,
                     color = IceWhite
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Send your textbook PDFs and AI organizes every chapter across Term 1, Term 2, Term 3, and exam review—all stored privately on your phone with zero login.",
+                    text = "Upload your PDFs and add your teacher lesson times. Full Mark schedules what to study every day, sends alarms, and connects your AI Coach to Google Search & photos.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MistSecondary
                 )
@@ -245,26 +303,48 @@ private fun EmptyHomeOnboarding(onAddPdfClick: () -> Unit) {
                     testTag = "empty_upload_pdf_button",
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidGlassSecondaryButton(
+                        text = "Calendar",
+                        icon = Icons.Rounded.CalendarMonth,
+                        onClick = onOpenCalendar,
+                        testTag = "empty_open_calendar_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiquidGlassSecondaryButton(
+                        text = "Teachers & Alarms",
+                        icon = Icons.Rounded.Alarm,
+                        onClick = onOpenTeacherSchedule,
+                        testTag = "empty_open_alarms_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             FeatureGlassRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = "Smart Full-Year Pacing",
-                subtitle = "Automatic weekly lessons, practice sets, and spaced exam review.",
+                icon = Icons.Rounded.CalendarMonth,
+                title = "Daily Calendar & Teacher Lessons",
+                subtitle = "Add your private lesson times manually or paste text for AI to slot around your daily study.",
                 accent = GlacierCyan
             )
             FeatureGlassRow(
-                icon = Icons.Rounded.LibraryAdd,
-                title = "Merge New PDFs Anytime",
-                subtitle = "Add a new book later and AI blends it into your plan without losing progress.",
+                icon = Icons.Rounded.Alarm,
+                title = "Notifications & Alarm Reminders",
+                subtitle = "Set daily study alarms and weekly alerts before each teacher lesson starts.",
                 accent = PeriwinkleIris
             )
             FeatureGlassRow(
-                icon = Icons.Rounded.LockOpen,
-                title = "Zero Sign-In or Account",
-                subtitle = "Open and start studying immediately. Your schedule stays on this device.",
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Coach with Google Search & Photos",
+                subtitle = "Browse live web sources, upload homework photos, and request educational diagrams.",
                 accent = AuroraMint
             )
         }

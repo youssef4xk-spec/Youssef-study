@@ -2,9 +2,12 @@ package com.example.ui
 
 import android.graphics.Bitmap
 import com.example.data.local.CoachMessageEntity
+import com.example.data.local.ReminderSettings
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
+import com.example.data.local.TeacherLesson
+import com.example.data.local.defaultTodayStartMillis
 import com.example.data.pdf.SelectedPdfPayload
 
 enum class StudyLanguage(val label: String) {
@@ -31,6 +34,22 @@ enum class TaskFilter(val label: String) {
     TERM_3("Term 3"),
     REVIEW("Review"),
     DONE("Done")
+}
+
+enum class YearViewMode(val label: String) {
+    CALENDAR("Calendar"),
+    ROADMAP("Roadmap")
+}
+
+data class WebSourceLink(
+    val title: String,
+    val url: String
+)
+
+sealed interface TeacherParseState {
+    data object Idle : TeacherParseState
+    data object Loading : TeacherParseState
+    data class Error(val message: String) : TeacherParseState
 }
 
 // --- Interactive Exam Models ---
@@ -154,6 +173,12 @@ data class StudyUiState(
     val tasks: List<StudyTaskEntity> = emptyList(),
     val coachMessages: List<CoachMessageEntity> = emptyList(),
     val activeFilter: TaskFilter = TaskFilter.ALL,
+    val yearViewMode: YearViewMode = YearViewMode.CALENDAR,
+    val selectedCalendarDayMillis: Long = defaultTodayStartMillis(),
+    val teacherLessons: List<TeacherLesson> = emptyList(),
+    val reminderSettings: ReminderSettings = ReminderSettings(),
+    val showTeacherScheduleSheet: Boolean = false,
+    val teacherParseState: TeacherParseState = TeacherParseState.Idle,
     val showAddPdfSheet: Boolean = false,
     val selectedPdfs: List<SelectedPdfPayload> = emptyList(),
     val pdfIngestionState: PdfIngestionState = PdfIngestionState.Idle,
@@ -165,6 +190,12 @@ data class StudyUiState(
     val cachedLessons: Map<Long, NarratedLesson> = emptyMap(),
     val examSheetState: ExamSheetState = ExamSheetState.Hidden,
     val coachReplyState: CoachReplyState = CoachReplyState.Idle,
+    val coachWebSearchEnabled: Boolean = true,
+    val coachPendingImage: Bitmap? = null,
+    val coachSourcesByMessage: Map<Long, List<WebSourceLink>> = emptyMap(),
+    val coachNotesByMessage: Map<Long, String> = emptyMap(),
+    val coachPhotosByMessage: Map<Long, Bitmap> = emptyMap(),
+    val coachImageGenState: VisualPhotoState = VisualPhotoState.Idle,
     val focusTimer: FocusTimerState = FocusTimerState(),
     val statusBanner: String? = null
 ) {

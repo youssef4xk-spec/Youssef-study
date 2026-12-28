@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Youssef Study</string>
+    <string name="app_name">Full Mark</string>
     <string name="nav_home">Home</string>
-    <string name="nav_year">Year</string>
+    <string name="nav_year">Calendar</string>
     <string name="nav_books">Books</string>
     <string name="nav_coach">Coach</string>
     <string name="action_add_pdf">Add PDF</string>

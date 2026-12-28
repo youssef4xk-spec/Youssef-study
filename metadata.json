@@ -1,6 +1,6 @@
 {
-  "name": "Youssef Study",
-  "description": "AI study planner that turns textbook PDFs into a full-year schedule with a liquid glass interface and no login required.",
+  "name": "Full Mark",
+  "description": "AI study planner, daily calendar, reminders, teacher lesson scheduler, and web-connected AI coach with liquid glass UI and no login.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
