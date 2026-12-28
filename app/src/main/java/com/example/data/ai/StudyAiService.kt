@@ -24,6 +24,7 @@ import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import java.net.URLEncoder
 import java.util.Calendar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -180,6 +181,14 @@ class StudyAiService {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
             generationConfig = textConfig(ThinkingLevel.LOW),
+            tools = listOf(Tool.googleSearch())
+        )
+    }
+
+    private val fallbackWebSearchCoachModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = textConfig(ThinkingLevel.MINIMAL),
             tools = listOf(Tool.googleSearch())
         )
     }
@@ -699,40 +708,53 @@ class StudyAiService {
             )
         }
 
-        // Try Google Search Grounding first when enabled
+        // Try Google Search Grounding first when enabled (primary, then fallback model)
         if (useGoogleSearch) {
-            try {
-                val response = withTimeout(50_000L) {
-                    val chat = webSearchCoachModel.startChat(history = history)
-                    chat.sendMessage(outgoingContent)
-                }
-                val replyText = response.text.orEmpty()
-                val sources = response.candidates.firstOrNull()
-                    ?.groundingMetadata
-                    ?.groundingChunks
-                    ?.mapNotNull { chunk ->
-                        val web = chunk.web ?: return@mapNotNull null
-                        val uri = web.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        WebSourceLink(
-                            title = web.title?.takeIf { it.isNotBlank() } ?: uri,
-                            url = uri
-                        )
+            var lastSearchError: Exception? = null
+            for (searchModel in listOf(webSearchCoachModel, fallbackWebSearchCoachModel)) {
+                try {
+                    val response = withTimeout(45_000L) {
+                        val chat = searchModel.startChat(history = history)
+                        chat.sendMessage(outgoingContent)
                     }
-                    ?.distinctBy { it.url }
-                    ?.take(5)
-                    .orEmpty()
+                    val replyText = response.text.orEmpty()
+                    val sources = response.candidates.firstOrNull()
+                        ?.groundingMetadata
+                        ?.groundingChunks
+                        ?.mapNotNull { chunk ->
+                            val web = chunk.web ?: return@mapNotNull null
+                            val uri = web.uri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            WebSourceLink(
+                                title = web.title?.takeIf { it.isNotBlank() } ?: uri,
+                                url = uri
+                            )
+                        }
+                        ?.distinctBy { it.url }
+                        ?.take(5)
+                        .orEmpty()
 
-                if (replyText.isNotBlank()) {
-                    onChunk(replyText)
-                    return CoachChatResult(text = replyText, sources = sources)
+                    if (replyText.isNotBlank()) {
+                        onChunk(replyText)
+                        val finalSources = sources.ifEmpty { buildGoogleSearchFallbackLinks(userMessage, language) }
+                        return CoachChatResult(text = replyText, sources = finalSources)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty().lowercase()
+                    if ("app check" in msg || "appcheck" in msg) throw e
+                    lastSearchError = e
+                    Log.w(TAG, "Google Search grounding model attempt failed", e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = e.message.orEmpty().lowercase()
-                if ("app check" in msg || "appcheck" in msg) throw e
-                Log.w(TAG, "Google Search grounding unavailable; falling back to standard coach", e)
-                val fallbackNote = "Google Search grounding requires the Firebase Blaze plan — answered directly from your study plan."
+            }
+
+            if (lastSearchError != null) {
+                val quickLinks = buildGoogleSearchFallbackLinks(userMessage, language)
+                val fallbackNote = if (language == StudyLanguage.ARABIC) {
+                    "البحث المباشر داخل المحادثة يحتاج باقة Firebase Blaze — استخدم روابط جوجل بالأسفل:"
+                } else {
+                    "In-chat Google grounding needs Firebase Blaze — tap below to open Google directly:"
+                }
                 val text = runWithFallback(primaryCoachModel, fallbackCoachModel) { model ->
                     val chat = model.startChat(history = history)
                     val buffer = StringBuilder()
@@ -745,7 +767,7 @@ class StudyAiService {
                     }
                     buffer.toString()
                 }
-                return CoachChatResult(text = text, sources = emptyList(), note = fallbackNote)
+                return CoachChatResult(text = text, sources = quickLinks, note = fallbackNote)
             }
         }
 
@@ -762,5 +784,20 @@ class StudyAiService {
             buffer.toString()
         }
         return CoachChatResult(text = text)
+    }
+
+    private fun buildGoogleSearchFallbackLinks(
+        rawQuery: String,
+        language: StudyLanguage
+    ): List<WebSourceLink> {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val encoded = runCatching { URLEncoder.encode(trimmed, "UTF-8") }.getOrNull() ?: return emptyList()
+        val webLabel = if (language == StudyLanguage.ARABIC) "بحث جوجل: $trimmed" else "Google Search: $trimmed"
+        val imgLabel = if (language == StudyLanguage.ARABIC) "صور جوجل: $trimmed" else "Google Images: $trimmed"
+        return listOf(
+            WebSourceLink(title = webLabel, url = "https://www.google.com/search?q=$encoded"),
+            WebSourceLink(title = imgLabel, url = "https://www.google.com/search?tbm=isch&q=$encoded")
+        )
     }
 }

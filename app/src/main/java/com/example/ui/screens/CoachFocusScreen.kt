@@ -15,15 +15,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +53,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +65,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -103,11 +111,19 @@ fun CoachFocusScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) onAttachPhoto(uri)
+    }
+
+    LaunchedEffect(state.coachMessages.size, state.coachReplyState) {
+        val lastIndex = listState.layoutInfo.totalItemsCount - 1
+        if (lastIndex >= 0 && state.coachMessages.isNotEmpty()) {
+            listState.animateScrollToItem(lastIndex)
+        }
     }
 
     val quickPrompts = if (state.preferredLanguage == StudyLanguage.ARABIC) {
@@ -133,13 +149,19 @@ fun CoachFocusScreen(
     val formattedTime = String.format("%02d:%02d", mm, ss)
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 126.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .fillMaxSize()
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             item {
                 Column {
                     Text(
@@ -459,10 +481,25 @@ fun CoachFocusScreen(
                 }
                 else -> Unit
             }
+        }
 
-            // Attached photo preview chip
-            state.coachPendingImage?.let { bmp ->
-                item {
+            // Pinned Multimodal Input Bar sitting cleanly ABOVE the floating bottom toolbar (or right above keyboard)
+            val density = LocalDensity.current
+            val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isKeyboardOpen) {
+                            Modifier.imePadding().padding(bottom = 8.dp)
+                        } else {
+                            Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 94.dp)
+                        }
+                    )
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.coachPendingImage?.let { bmp ->
                     LiquidGlassCard(cornerRadius = 18.dp, accentTint = AuroraMint) {
                         Row(
                             modifier = Modifier
@@ -489,94 +526,104 @@ fun CoachFocusScreen(
                         }
                     }
                 }
-            }
 
-            // Multimodal Input Bar (Pick Photo + Ask for AI Diagram + Text + Send)
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                LiquidGlassCard(
+                    elevated = true,
+                    cornerRadius = 999.dp,
+                    accentTint = GlacierCyan,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    IconButton(
-                        onClick = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        modifier = Modifier.testTag("coach_attach_photo_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AddPhotoAlternate,
-                            contentDescription = "Attach study photo",
-                            tint = GlacierCyan
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            val topic = inputText.ifBlank {
-                                state.tasks.firstOrNull { !it.isCompleted }?.title ?: "Key study concept"
-                            }
-                            onGenerateCoachPhoto(topic)
-                            inputText = ""
-                        },
-                        enabled = state.coachImageGenState !is VisualPhotoState.Loading,
-                        modifier = Modifier.testTag("coach_generate_photo_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Image,
-                            contentDescription = "Ask coach to send diagram photo",
-                            tint = PeriwinkleIris
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        placeholder = {
-                            Text("Ask, search, or send photo...", color = SlateMuted)
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = IceWhite,
-                            unfocusedTextColor = IceWhite,
-                            focusedBorderColor = GlacierCyan,
-                            unfocusedBorderColor = GlassRimMid,
-                            focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                            unfocusedContainerColor = Color.White.copy(alpha = 0.06f),
-                            cursorColor = GlacierCyan
-                        ),
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("coach_input_field")
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism)))
-                            .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = {
-                                if (inputText.isNotBlank() || state.coachPendingImage != null) {
-                                    onSendCoachMessage(inputText)
-                                    inputText = ""
-                                }
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
                             },
-                            modifier = Modifier.testTag("coach_send_button")
+                            modifier = Modifier.testTag("coach_attach_photo_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send question",
-                                tint = AbyssNight,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = "Attach study photo",
+                                tint = GlacierCyan
                             )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                val topic = inputText.ifBlank {
+                                    state.tasks.firstOrNull { !it.isCompleted }?.title ?: "Key study concept"
+                                }
+                                onGenerateCoachPhoto(topic)
+                                inputText = ""
+                            },
+                            enabled = state.coachImageGenState !is VisualPhotoState.Loading,
+                            modifier = Modifier.testTag("coach_generate_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = "Ask coach to send diagram photo",
+                                tint = PeriwinkleIris
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = inputText,
+                            onValueChange = { inputText = it },
+                            placeholder = {
+                                Text(
+                                    "Ask or search...",
+                                    color = SlateMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = IceWhite,
+                                unfocusedTextColor = IceWhite,
+                                focusedBorderColor = Color.Transparent,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                cursorColor = GlacierCyan
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("coach_input_field")
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(GlacierCyan, SkyPrism)))
+                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (inputText.isNotBlank() || state.coachPendingImage != null) {
+                                        onSendCoachMessage(inputText)
+                                        inputText = ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("coach_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = "Send question",
+                                    tint = AbyssNight,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
