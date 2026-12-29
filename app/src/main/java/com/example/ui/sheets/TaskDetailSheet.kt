@@ -128,6 +128,12 @@ fun TaskDetailSheet(
                                 text = task.term.replace("_", " "),
                                 accent = if (task.isCompleted) AuroraMint else GlacierCyan
                             )
+                            if (task.examPassed) {
+                                GlassBadge(text = "EXAM ${task.lastExamScorePercent}%", accent = AuroraMint)
+                            }
+                            if (task.teacherCovered) {
+                                GlassBadge(text = "TEACHER DONE", accent = PeriwinkleIris)
+                            }
                         }
                         Text(
                             text = task.title,
@@ -232,8 +238,16 @@ fun TaskDetailSheet(
             }
 
             LiquidGlassSecondaryButton(
-                text = if (task.isCompleted) "Completed" else "Mark Session Done",
-                icon = if (task.isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                text = when {
+                    task.isCompleted -> "Completed (Tap to Undo)"
+                    task.examPassed -> "Mark Session Done"
+                    else -> "Pass 15-Q Exam to Complete"
+                },
+                icon = when {
+                    task.isCompleted -> Icons.Rounded.CheckCircle
+                    task.examPassed -> Icons.Rounded.RadioButtonUnchecked
+                    else -> Icons.Rounded.Quiz
+                },
                 onClick = onToggleComplete,
                 testTag = "sheet_toggle_task_button",
                 modifier = Modifier.fillMaxWidth()

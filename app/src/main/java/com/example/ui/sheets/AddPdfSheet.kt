@@ -52,6 +52,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.computeRemainingStudyWeeks
 import com.example.data.local.formatHoursPerDayLabel
+import com.example.data.local.termKeysForCount
+import com.example.data.local.termLabelForKey
 import com.example.data.pdf.LARGE_PDF_WARNING_BYTES
 import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
@@ -83,7 +85,15 @@ fun AddPdfSheet(
     onPdfsPicked: (List<android.net.Uri>) -> Unit,
     onRemovePdf: (SelectedPdfPayload) -> Unit,
     onClearPdfs: () -> Unit,
-    onGenerateClick: (subjectHint: String, goalNote: String, totalWeeks: Int, dailyStudyMinutes: Int) -> Unit
+    onGenerateClick: (
+        subjectHint: String,
+        goalNote: String,
+        totalWeeks: Int,
+        dailyStudyMinutes: Int,
+        numberOfTerms: Int,
+        assignedTerm: String,
+        teacherCoveredTopics: String
+    ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isMerge = state.hasPlan
@@ -100,6 +110,11 @@ fun AddPdfSheet(
 
     var subjectHint by remember { mutableStateOf("") }
     var goalNote by remember { mutableStateOf("") }
+    var teacherCoveredTopics by remember { mutableStateOf("") }
+    var numberOfTerms by remember(state.reminderSettings.numberOfTerms) {
+        mutableIntStateOf(state.reminderSettings.numberOfTerms.coerceIn(1, 4))
+    }
+    var assignedTerm by remember { mutableStateOf("ALL") }
     val defaultWeeks = remember(state.planMeta?.totalWeeks, state.reminderSettings.studyYearEndDateMillis) {
         state.planMeta?.totalWeeks
             ?: computeRemainingStudyWeeks(state.reminderSettings.studyYearEndDateMillis).coerceIn(12, 52)
@@ -408,6 +423,85 @@ fun AddPdfSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            OutlinedTextField(
+                value = teacherCoveredTopics,
+                onValueChange = { teacherCoveredTopics = it },
+                enabled = !isBusy,
+                label = { Text("What has your teacher already finished? (optional)", color = MistSecondary) },
+                placeholder = { Text("e.g. Chapter 1, Unit 2 Lessons 1-3 — placed first in Term 1", color = SlateMuted) },
+                minLines = 2,
+                maxLines = 3,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = IceWhite,
+                    unfocusedTextColor = IceWhite,
+                    focusedBorderColor = AuroraMint,
+                    unfocusedBorderColor = GlassRimMid,
+                    focusedContainerColor = Color.White.copy(alpha = 0.06f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
+                    cursorColor = AuroraMint
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pdf_teacher_progress_input")
+            )
+
+            // Number of terms (when creating initial plan) + Assigned Term picker
+            if (!isMerge) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Terms in Your Study Year",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MistSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 3, 4).forEach { count ->
+                            LiquidGlassChip(
+                                label = if (count == 1) "1 Term" else "$count Terms",
+                                selected = numberOfTerms == count,
+                                accent = PeriwinkleIris,
+                                onClick = {
+                                    if (!isBusy) {
+                                        numberOfTerms = count
+                                        val allowed = listOf("ALL") + termKeysForCount(count)
+                                        if (assignedTerm !in allowed) assignedTerm = "ALL"
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Which Term Is This PDF For?",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MistSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val termOptions = listOf("ALL") + termKeysForCount(numberOfTerms)
+                    termOptions.forEach { key ->
+                        LiquidGlassChip(
+                            label = termLabelForKey(key),
+                            selected = assignedTerm == key,
+                            accent = if (key == "TERM_1") AuroraMint else GlacierCyan,
+                            onClick = { if (!isBusy) assignedTerm = key }
+                        )
+                    }
+                }
+                Text(
+                    text = "Plans always start with Term 1, putting teacher-finished lessons first.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateMuted
+                )
+            }
+
             // Plan & AI Language selector
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -550,7 +644,17 @@ fun AddPdfSheet(
                 },
                 icon = if (isMerge) Icons.Rounded.LibraryAdd else Icons.Rounded.AutoAwesome,
                 enabled = !isBusy && isCombinedValid,
-                onClick = { onGenerateClick(subjectHint, goalNote, totalWeeks, dailyStudyMinutes) },
+                onClick = {
+                    onGenerateClick(
+                        subjectHint,
+                        goalNote,
+                        totalWeeks,
+                        dailyStudyMinutes,
+                        numberOfTerms,
+                        assignedTerm,
+                        teacherCoveredTopics.trim()
+                    )
+                },
                 testTag = "generate_plan_button",
                 modifier = Modifier.fillMaxWidth()
             )

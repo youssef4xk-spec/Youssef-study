@@ -92,7 +92,7 @@ class StudyAiService {
                         "chapterName" to Schema.string(description = "Chapter or unit name from the book"),
                         "description" to Schema.string(description = "Concrete learning objective and study method"),
                         "term" to Schema.enumeration(
-                            values = listOf("TERM_1", "TERM_2", "TERM_3", "REVIEW"),
+                            values = listOf("TERM_1", "TERM_2", "TERM_3", "TERM_4", "REVIEW"),
                             description = "Academic term placement"
                         ),
                         "weekNumber" to Schema.integer(description = "Week number within the full study year (1 to totalWeeks)"),
@@ -104,6 +104,9 @@ class StudyAiService {
                         "priority" to Schema.enumeration(
                             values = listOf("CORE", "HIGH", "REVIEW"),
                             description = "Priority level"
+                        ),
+                        "teacherCovered" to Schema.boolean(
+                            description = "True ONLY for early sessions covering topics the student explicitly said their teacher already finished."
                         )
                     )
                 )
@@ -251,6 +254,9 @@ class StudyAiService {
         goalNote: String,
         totalWeeks: Int,
         dailyStudyMinutes: Int,
+        numberOfTerms: Int = 3,
+        assignedTerm: String = "ALL",
+        teacherCoveredTopics: String = "",
         language: StudyLanguage,
         existingMeta: StudyPlanMetaEntity?,
         existingBooks: List<StudyBookEntity>,
@@ -263,12 +269,21 @@ class StudyAiService {
         val isMultiPdf = pdfs.size > 1
         val isMerge = existingBooks.isNotEmpty()
         val safeTotalWeeks = totalWeeks.coerceIn(12, 52)
+        val safeTerms = numberOfTerms.coerceIn(1, 4)
+        val safeAssignedTerm = assignedTerm.trim().uppercase().takeIf { it in setOf("TERM_1", "TERM_2", "TERM_3", "TERM_4") } ?: "ALL"
+        val safeTeacherCovered = teacherCoveredTopics.trim()
         val safeDailyMinutes = dailyStudyMinutes.coerceIn(30, 600)
         val derivedHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(4, 70)
         val dailyHoursLabel = com.example.data.local.formatHoursPerDayLabel(safeDailyMinutes)
-        val term1End = (safeTotalWeeks * 0.34).toInt().coerceAtLeast(1)
-        val term2End = (safeTotalWeeks * 0.68).toInt().coerceAtLeast(term1End + 1)
-        val term3End = (safeTotalWeeks * 0.89).toInt().coerceAtLeast(term2End + 1)
+        val ranges = com.example.data.local.termWeekRanges(safeTotalWeeks, safeTerms)
+        val termScheduleText = ranges.joinToString("\n") { (key, start, end) ->
+            "              * $key: weeks $start to $end" + if (key == "REVIEW") " (spaced repetition, mock exams, consolidation)" else ""
+        }
+        val assignedRange = if (safeAssignedTerm != "ALL") {
+            com.example.data.local.weekRangeForTerm(safeAssignedTerm, safeTotalWeeks, safeTerms)
+        } else {
+            1 to safeTotalWeeks
+        }
         val totalPages = pdfs.sumOf { it.pageCount }
 
         val existingContext = if (isMerge) {
@@ -333,16 +348,15 @@ class StudyAiService {
             - Combined page count: ${if (totalPages > 0) "$totalPages pages" else "Unknown"}
             - Optional subject hint: ${subjectHint.ifBlank { "Infer from PDFs" }}
             - Optional focus goal: ${goalNote.ifBlank { "Master the full subject comfortably before final exams" }}
-            - Academic year length: $safeTotalWeeks weeks
-              * TERM_1: weeks 1 to $term1End
-              * TERM_2: weeks ${term1End + 1} to $term2End
-              * TERM_3: weeks ${term2End + 1} to $term3End
-              * REVIEW: weeks ${term3End + 1} to $safeTotalWeeks (spaced repetition, mock exams, consolidation)
+            - Academic year length: $safeTotalWeeks weeks split across $safeTerms term(s) — ALWAYS start the plan with TERM_1 (Week 1):
+$termScheduleText
+            ${if (safeAssignedTerm != "ALL") "- IMPORTANT TERM ASSIGNMENT: This PDF belongs strictly to $safeAssignedTerm (weeks ${assignedRange.first} to ${assignedRange.second}). Place ALL sessions from this PDF inside term=$safeAssignedTerm and weekNumber between ${assignedRange.first} and ${assignedRange.second}!\n" else ""}
+            ${if (safeTeacherCovered.isNotBlank()) "- IMPORTANT TEACHER PROGRESS (START WITH FINISHED TOPICS FIRST): The student's teacher has ALREADY finished: \"$safeTeacherCovered\". Put those exact already-covered topics FIRST at the very beginning (starting from week ${assignedRange.first}, marked teacherCovered=true, taskType=REVIEW or quick catch-up PRACTICE), then continue seamlessly with the remaining unfinished chapters in order (teacherCovered=false)!\n" else ""}
             - Target daily study time: $dailyHoursLabel across all subjects (~$derivedHoursPerWeek hours/week). Keep individual task durations well-sized for the daily budget.
             - Language directive: ${languagePlanRule(language)}
 
             Generate $sessionRange high-value, concrete study sessions covering real chapters/topics across ${if (isMultiPdf) "all attached PDFs" else "the PDF"} in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
-            Make sure every weekNumber is strictly within 1..$safeTotalWeeks and matches its assigned term.
+            Make sure every weekNumber is strictly within ${assignedRange.first}..${assignedRange.second} and matches its assigned term.
             Keep titles sharp and scannable (4 to 7 words).
         """.trimIndent()
 
@@ -407,7 +421,17 @@ class StudyAiService {
             throw IllegalStateException("AI returned an empty study plan. Please try again.")
         }
 
-        return parseGeneratedPlan(jsonText, pdfs, subjectHint, safeTotalWeeks, derivedHoursPerWeek, existingBooks)
+        return parseGeneratedPlan(
+            jsonString = jsonText,
+            pdfs = pdfs,
+            subjectHint = subjectHint,
+            totalWeeks = safeTotalWeeks,
+            fallbackHours = derivedHoursPerWeek,
+            existingBooks = existingBooks,
+            numberOfTerms = safeTerms,
+            assignedTerm = safeAssignedTerm,
+            teacherCoveredTopics = safeTeacherCovered
+        )
     }
 
     private fun parseGeneratedPlan(
@@ -416,7 +440,10 @@ class StudyAiService {
         subjectHint: String,
         totalWeeks: Int,
         fallbackHours: Int,
-        existingBooks: List<StudyBookEntity>
+        existingBooks: List<StudyBookEntity>,
+        numberOfTerms: Int = 3,
+        assignedTerm: String = "ALL",
+        teacherCoveredTopics: String = ""
     ): GeneratedBookPlan {
         val primaryPdf = pdfs.first()
         val combinedLabel = if (pdfs.size == 1) {
@@ -451,25 +478,28 @@ class StudyAiService {
         val tasksArray = json.optJSONArray("tasks")
             ?: throw IllegalStateException("AI response did not include study tasks.")
 
+        val allowedTermKeys = com.example.data.local.termKeysForCount(numberOfTerms).toSet() + "REVIEW"
+        val assignedBounds = if (assignedTerm != "ALL") {
+            com.example.data.local.weekRangeForTerm(assignedTerm, totalWeeks, numberOfTerms)
+        } else {
+            1 to totalWeeks
+        }
         val parsedTasks = mutableListOf<StudyTaskEntity>()
         for (i in 0 until tasksArray.length()) {
             val item = tasksArray.optJSONObject(i) ?: continue
-            val week = item.optInt("weekNumber", ((i * totalWeeks) / tasksArray.length().coerceAtLeast(1)) + 1)
-                .coerceIn(1, totalWeeks)
-            val rawTerm = item.optString("term")
-            val validTerm = when (rawTerm) {
-                "TERM_1", "TERM_2", "TERM_3", "REVIEW" -> rawTerm
-                else -> when {
-                    week <= totalWeeks * 0.34 -> "TERM_1"
-                    week <= totalWeeks * 0.68 -> "TERM_2"
-                    week <= totalWeeks * 0.89 -> "TERM_3"
-                    else -> "REVIEW"
-                }
+            val rawWeek = item.optInt("weekNumber", ((i * (assignedBounds.second - assignedBounds.first + 1)) / tasksArray.length().coerceAtLeast(1)) + assignedBounds.first)
+            val week = rawWeek.coerceIn(assignedBounds.first, assignedBounds.second)
+            val rawTerm = item.optString("term").uppercase()
+            val validTerm = when {
+                assignedTerm != "ALL" -> assignedTerm
+                rawTerm in allowedTermKeys -> rawTerm
+                else -> com.example.data.local.inferTermForWeek(week, totalWeeks, numberOfTerms)
             }
             val rawType = item.optString("taskType")
             val validType = if (rawType in listOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE")) rawType else "LEARN"
             val rawPriority = item.optString("priority")
             val validPriority = if (rawPriority in listOf("CORE", "HIGH", "REVIEW")) rawPriority else "CORE"
+            val isCovered = item.optBoolean("teacherCovered", false) && teacherCoveredTopics.isNotBlank()
 
             parsedTasks.add(
                 StudyTaskEntity(
@@ -484,7 +514,8 @@ class StudyAiService {
                     weekNumber = week,
                     estimatedMinutes = item.optInt("estimatedMinutes", 60).coerceIn(20, 180),
                     taskType = validType,
-                    priority = validPriority
+                    priority = validPriority,
+                    teacherCovered = isCovered
                 )
             )
         }
@@ -492,6 +523,11 @@ class StudyAiService {
         if (parsedTasks.isEmpty()) {
             throw IllegalStateException("No study sessions could be extracted from the PDF.")
         }
+
+        // Always start with teacher-covered topics first, then chronological week order starting from Term 1
+        val orderedTasks = parsedTasks.sortedWith(
+            compareByDescending<StudyTaskEntity> { it.teacherCovered }.thenBy { it.weekNumber }
+        )
 
         return GeneratedBookPlan(
             yearTitle = yearTitle,
@@ -502,7 +538,7 @@ class StudyAiService {
             bookSummary = bookSummary,
             chapterCount = chapterCount,
             accentKey = accentKey,
-            tasks = parsedTasks.sortedBy { it.weekNumber },
+            tasks = orderedTasks,
             mergeNote = mergeNote
         )
     }
@@ -648,12 +684,14 @@ class StudyAiService {
     data class CoachChatResult(
         val text: String,
         val sources: List<WebSourceLink> = emptyList(),
+        val imageUrls: List<String> = emptyList(),
         val note: String? = null
     )
 
     suspend fun chatCoachWithExtras(
         userMessage: String,
         attachedImage: Bitmap?,
+        attachedPdf: SelectedPdfPayload? = null,
         useGoogleSearch: Boolean,
         language: StudyLanguage,
         books: List<StudyBookEntity>,
@@ -717,10 +755,18 @@ class StudyAiService {
             if (attachedImage != null) {
                 image(attachedImage)
             }
+            if (attachedPdf?.pdfBytes != null && attachedPdf.pdfBytes.isNotEmpty()) {
+                text("Attached PDF file for reference: ${attachedPdf.fileName}")
+                inlineData(attachedPdf.pdfBytes, "application/pdf")
+            }
             text(
                 userMessage.ifBlank {
-                    if (language == StudyLanguage.ARABIC) "اشرح لي هذه الصورة خطوة بخطوة"
-                    else "Please explain this study photo step by step."
+                    when {
+                        attachedPdf != null && language == StudyLanguage.ARABIC -> "لخّص هذا الملف واشرح أهم النقاط فيه"
+                        attachedPdf != null -> "Please summarize this attached PDF and explain the most important points."
+                        language == StudyLanguage.ARABIC -> "اشرح لي هذه الصورة خطوة بخطوة"
+                        else -> "Please explain this study photo step by step."
+                    }
                 }
             )
         }
@@ -752,8 +798,15 @@ class StudyAiService {
 
                     if (replyText.isNotBlank()) {
                         onChunk(replyText)
+                        val visibleImages = runCatching {
+                            CoachImageHelper.resolveVisibleImages(replyText, sources)
+                        }.getOrDefault(emptyList())
                         val finalSources = sources.ifEmpty { buildGoogleSearchFallbackLinks(userMessage, language) }
-                        return CoachChatResult(text = replyText, sources = finalSources)
+                        return CoachChatResult(
+                            text = replyText,
+                            sources = finalSources,
+                            imageUrls = visibleImages
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -800,7 +853,8 @@ class StudyAiService {
             }
             buffer.toString()
         }
-        return CoachChatResult(text = text)
+        val directImages = CoachImageHelper.extractDirectImageUrlsFromText(text)
+        return CoachChatResult(text = text, imageUrls = directImages)
     }
 
     private fun buildGoogleSearchFallbackLinks(

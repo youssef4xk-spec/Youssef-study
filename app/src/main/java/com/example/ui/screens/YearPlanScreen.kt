@@ -99,7 +99,8 @@ fun YearPlanScreen(
     }
 
     val grouped = state.filteredTasks.groupBy { it.term }
-    val termOrder = listOf("TERM_1", "TERM_2", "TERM_3", "REVIEW")
+    val activeTermKeys = com.example.data.local.termKeysForCount(state.reminderSettings.numberOfTerms)
+    val termOrder = activeTermKeys + "REVIEW"
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -489,7 +490,7 @@ fun YearPlanScreen(
                                 Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = GlacierCyan)
                                 Text("No year plan generated yet", style = MaterialTheme.typography.titleLarge, color = IceWhite)
                                 Text(
-                                    "Upload your first study book PDF and AI will organize all 3 terms plus final exam review.",
+                                    "Upload your first study book PDF and AI will organize all ${state.reminderSettings.numberOfTerms} ${if (state.reminderSettings.numberOfTerms == 1) "term" else "terms"} plus final exam review.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MistSecondary
                                 )
@@ -509,7 +510,20 @@ fun YearPlanScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(vertical = 4.dp)
                         ) {
-                            items(TaskFilter.entries) { filter ->
+                            val visibleFilters = buildList {
+                                add(TaskFilter.ALL)
+                                activeTermKeys.forEach { key ->
+                                    when (key) {
+                                        "TERM_1" -> add(TaskFilter.TERM_1)
+                                        "TERM_2" -> add(TaskFilter.TERM_2)
+                                        "TERM_3" -> add(TaskFilter.TERM_3)
+                                        "TERM_4" -> add(TaskFilter.TERM_4)
+                                    }
+                                }
+                                add(TaskFilter.REVIEW)
+                                add(TaskFilter.DONE)
+                            }
+                            items(visibleFilters) { filter ->
                                 LiquidGlassChip(
                                     label = filter.label,
                                     selected = state.activeFilter == filter,
@@ -517,6 +531,7 @@ fun YearPlanScreen(
                                     accent = when (filter) {
                                         TaskFilter.TERM_2 -> SkyPrism
                                         TaskFilter.TERM_3 -> PeriwinkleIris
+                                        TaskFilter.TERM_4 -> com.example.ui.theme.AmberPearl
                                         TaskFilter.REVIEW, TaskFilter.DONE -> AuroraMint
                                         else -> GlacierCyan
                                     }
@@ -546,6 +561,7 @@ fun YearPlanScreen(
                                         "TERM_1" -> "Term 1 • Foundations" to GlacierCyan
                                         "TERM_2" -> "Term 2 • Core Mastery" to SkyPrism
                                         "TERM_3" -> "Term 3 • Advanced Units" to PeriwinkleIris
+                                        "TERM_4" -> "Term 4 • Final Units" to com.example.ui.theme.AmberPearl
                                         else -> "Exam Review & Mock Tests" to AuroraMint
                                     }
                                     Row(

@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.data.local.FlashcardEntity
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyTaskEntity
 import com.example.ui.EssayGradeResult
@@ -32,8 +33,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "StudyMediaAndExamAi"
-private const val PRIMARY_TIMEOUT_MS = 40_000L
-private const val FALLBACK_TIMEOUT_MS = 50_000L
+private const val PRIMARY_TIMEOUT_MS = 60_000L
+private const val FALLBACK_TIMEOUT_MS = 70_000L
 private const val IMAGE_TIMEOUT_MS = 75_000L
 
 private val TRANSIENT_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -51,19 +52,35 @@ class StudyMediaAndExamAi {
             "title" to Schema.string(description = "Short exam title"),
             "subject" to Schema.string(description = "Subject name"),
             "questions" to Schema.array(
-                description = "Exactly 6 exam questions: 3 MCQ, 1 TRUE_FALSE, 2 ESSAY",
+                description = "Exactly 15 difficult exam questions: 10 MCQ followed by 5 ESSAY",
                 items = Schema.obj(
                     properties = mapOf(
-                        "type" to Schema.enumeration(listOf("MCQ", "TRUE_FALSE", "ESSAY")),
-                        "prompt" to Schema.string(description = "Clear exam question text"),
+                        "type" to Schema.enumeration(listOf("MCQ", "ESSAY")),
+                        "prompt" to Schema.string(description = "Difficult, analytical exam question text"),
                         "options" to Schema.array(
                             items = Schema.string(),
-                            description = "4 choices for MCQ, 2 choices for TRUE_FALSE, empty list for ESSAY"
+                            description = "4 challenging choices for MCQ, empty list for ESSAY"
                         ),
-                        "correctOptionIndex" to Schema.integer(description = "0-based index for MCQ/TRUE_FALSE, or -1 for ESSAY"),
-                        "explanation" to Schema.string(description = "Concise explanation of the correct answer"),
-                        "modelAnswer" to Schema.string(description = "Ideal full-mark model answer for ESSAY (empty for others)"),
-                        "maxPoints" to Schema.integer(description = "2 for MCQ/TRUE_FALSE, 5 for ESSAY")
+                        "correctOptionIndex" to Schema.integer(description = "0-based index for MCQ, or -1 for ESSAY"),
+                        "explanation" to Schema.string(description = "Concise 1-sentence explanation of the correct answer"),
+                        "modelAnswer" to Schema.string(description = "Concise full-mark model answer for ESSAY (empty for MCQ)"),
+                        "maxPoints" to Schema.integer(description = "2 for MCQ, 4 for ESSAY")
+                    )
+                )
+            )
+        )
+    )
+
+    private val flashcardSchema = Schema.obj(
+        properties = mapOf(
+            "cards" to Schema.array(
+                description = "Exactly 10 high-yield lesson flashcards",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "subject" to Schema.string(description = "Subject name"),
+                        "chapterName" to Schema.string(description = "Chapter or unit name"),
+                        "frontQuestion" to Schema.string(description = "Short active-recall question or key concept prompt"),
+                        "backAnswer" to Schema.string(description = "Concise, high-yield answer, formula, or important rule (1-2 sentences)")
                     )
                 )
             )
@@ -122,6 +139,9 @@ class StudyMediaAndExamAi {
     private val primaryLessonModel by lazy { jsonModel(lessonSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
     private val fallbackLessonModel by lazy { jsonModel(lessonSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
 
+    private val primaryFlashcardModel by lazy { jsonModel(flashcardSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
+    private val fallbackFlashcardModel by lazy { jsonModel(flashcardSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
+
     // Real runtime image generation model (gemini-nano-banana-2.1)
     private val visualImageModel by lazy {
         Firebase.ai.generativeModel(
@@ -172,21 +192,25 @@ class StudyMediaAndExamAi {
         language: StudyLanguage
     ): InteractiveExam {
         val prompt = """
-            You are an expert exam designer inside "Full Mark".
+            You are an expert, strict exam designer inside "Full Mark".
             ${languageRule(language)}
-            Build a rigorous, full-mark style interactive exam for:
+            Build a DIFFICULT, rigorous mastery exam required before completing this task:
             - Book: ${task.bookTitle} (${task.subject})
             - Chapter / Unit: ${task.chapterName}
             - Lesson: ${task.title}
             - Goal: ${task.description}
 
-            Produce EXACTLY 6 questions in order:
-            - 3 MCQ questions (4 realistic options each, maxPoints = 2)
-            - 1 TRUE_FALSE question (2 options: ["True", "False"] or ["صواب", "خطأ"], maxPoints = 2)
-            - 2 ESSAY questions (open-ended analytical/explanation questions, options = [], correctOptionIndex = -1, maxPoints = 5, with a strong full-mark modelAnswer).
+            Produce EXACTLY 15 difficult questions in strict order:
+            - First 10 questions: type = "MCQ" (4 challenging, plausible options each with tricky distractors, maxPoints = 2, keep explanation concise to 1 sentence, modelAnswer = "").
+            - Next 5 questions: type = "ESSAY" (deep analytical, application, proof, or compare/contrast written questions, options = [], correctOptionIndex = -1, maxPoints = 4, concise 2-3 sentence modelAnswer).
+            Focus on real conceptual mastery, edge cases, multi-step reasoning, and exam-level difficulty.
         """.trimIndent()
 
-        return generateExamFromPrompt(prompt, fallbackSubject = task.subject)
+        return generateExamFromPrompt(
+            prompt = prompt,
+            fallbackSubject = task.subject,
+            gatedTaskId = task.id
+        )
     }
 
     suspend fun generateExamForBookSet(
@@ -196,27 +220,34 @@ class StudyMediaAndExamAi {
     ): InteractiveExam {
         val booksText = books.joinToString("\n") { "- ${it.title} (${it.subject}): ${it.summary}" }
             .ifBlank { "General curriculum review" }
-        val topicsText = tasks.take(8).joinToString("\n") { "- ${it.title} (${it.chapterName})" }
+        val topicsText = tasks.take(12).joinToString("\n") { "- ${it.title} (${it.chapterName})" }
 
         val prompt = """
-            You are an expert exam designer inside "Full Mark".
+            You are an expert, strict exam designer inside "Full Mark".
             ${languageRule(language)}
-            Create a comprehensive interactive mock exam covering the student's study plan:
+            Create a DIFFICULT comprehensive mock exam covering the student's study plan:
             Books:
             $booksText
             Key Topics:
             $topicsText
 
-            Produce EXACTLY 6 questions:
-            - 3 MCQ questions (4 choices each, maxPoints = 2)
-            - 1 TRUE_FALSE question (2 choices, maxPoints = 2)
-            - 2 ESSAY questions (open-ended written questions, options = [], correctOptionIndex = -1, maxPoints = 5, include modelAnswer).
+            Produce EXACTLY 15 difficult questions in strict order:
+            - First 10 questions: type = "MCQ" (4 challenging options each, maxPoints = 2, 1-sentence explanation, modelAnswer = "").
+            - Next 5 questions: type = "ESSAY" (deep analytical/problem-solving written questions, options = [], correctOptionIndex = -1, maxPoints = 4, concise 2-3 sentence modelAnswer).
         """.trimIndent()
 
-        return generateExamFromPrompt(prompt, fallbackSubject = books.firstOrNull()?.subject ?: "Mock Exam")
+        return generateExamFromPrompt(
+            prompt = prompt,
+            fallbackSubject = books.firstOrNull()?.subject ?: "Mock Exam",
+            gatedTaskId = null
+        )
     }
 
-    private suspend fun generateExamFromPrompt(prompt: String, fallbackSubject: String): InteractiveExam {
+    private suspend fun generateExamFromPrompt(
+        prompt: String,
+        fallbackSubject: String,
+        gatedTaskId: Long? = null
+    ): InteractiveExam {
         val jsonStr = runWithFallback(primaryExamModel, fallbackExamModel) { model ->
             val buf = StringBuilder()
             model.generateContentStream(prompt).collect { chunk ->
@@ -246,7 +277,7 @@ class StudyMediaAndExamAi {
                 (0 until optsArr.length()).map { idx -> optsArr.optString(idx) }.filter { it.isNotBlank() }
             } else emptyList()
 
-            val defaultPoints = if (type == ExamQuestionType.ESSAY) 5 else 2
+            val defaultPoints = if (type == ExamQuestionType.ESSAY) 4 else 2
             val maxPts = obj.optInt("maxPoints", defaultPoints).coerceIn(1, 10)
             val correctIdx = if (type == ExamQuestionType.ESSAY) -1
             else obj.optInt("correctOptionIndex", 0).coerceIn(0, (options.size - 1).coerceAtLeast(0))
@@ -271,7 +302,9 @@ class StudyMediaAndExamAi {
             title = title,
             subject = subject,
             isRtl = isRtl,
-            questions = questions
+            questions = questions,
+            gatedTaskId = gatedTaskId,
+            passThresholdPercent = 70
         )
     }
 
@@ -442,5 +475,67 @@ class StudyMediaAndExamAi {
         }
         val isRtl = title.containsArabic() || scenes.any { it.narration.containsArabic() }
         return NarratedLesson(title = title, isRtl = isRtl, scenes = scenes)
+    }
+
+    suspend fun generateFlashcards(
+        books: List<StudyBookEntity>,
+        tasks: List<StudyTaskEntity>,
+        language: StudyLanguage
+    ): List<FlashcardEntity> {
+        val booksText = books.take(6).joinToString("\n") { "- ${it.title} (${it.subject}): ${it.summary.take(240)}" }
+            .ifBlank { "General curriculum study topics" }
+        val activeTasks = tasks.sortedBy { it.isCompleted }.take(14)
+        val topicsText = activeTasks.joinToString("\n") { "- [${it.subject}] ${it.chapterName}: ${it.title}" }
+        val primaryBookId = books.firstOrNull()?.id ?: 0L
+
+        val prompt = """
+            You are an expert study coach inside "Full Mark".
+            ${languageRule(language)}
+            Generate EXACTLY 10 high-yield daily study flashcards covering key questions, formulas, definitions, and exam traps from these lessons and chapters:
+            Books:
+            $booksText
+            Lessons & Chapters:
+            $topicsText
+
+            Rules:
+            - frontQuestion: crisp, specific recall question (max 140 chars).
+            - backAnswer: clear, memorable answer with the essential takeaway or rule (1-2 sentences, max 260 chars).
+            - Include subject and chapterName for each card.
+        """.trimIndent()
+
+        val jsonStr = runWithFallback(primaryFlashcardModel, fallbackFlashcardModel) { model ->
+            val buf = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buf.append(chunk.text.orEmpty())
+            }
+            buf.toString()
+        }
+        if (jsonStr.isBlank()) throw IllegalStateException("AI returned empty flashcards.")
+        val arr = JSONObject(jsonStr).optJSONArray("cards")
+            ?: throw IllegalStateException("Flashcards response did not contain cards.")
+
+        val now = System.currentTimeMillis()
+        val cards = mutableListOf<FlashcardEntity>()
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val q = c.optString("frontQuestion").trim()
+            val a = c.optString("backAnswer").trim()
+            if (q.isBlank() || a.isBlank()) continue
+            val subj = c.optString("subject").trim().ifBlank { books.firstOrNull()?.subject ?: "Study" }
+            val matchedBookId = books.firstOrNull { it.subject.equals(subj, ignoreCase = true) }?.id ?: primaryBookId
+            cards.add(
+                FlashcardEntity(
+                    bookId = matchedBookId,
+                    subject = subj,
+                    chapterName = c.optString("chapterName").trim(),
+                    frontQuestion = q,
+                    backAnswer = a,
+                    createdAtMs = now + i,
+                    lastShownAtMs = 0L
+                )
+            )
+        }
+        if (cards.isEmpty()) throw IllegalStateException("No flashcards were generated.")
+        return cards
     }
 }

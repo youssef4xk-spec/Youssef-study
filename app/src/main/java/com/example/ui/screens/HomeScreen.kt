@@ -607,12 +607,12 @@ private fun ActiveHeroCard(
 
 @Composable
 private fun TermBreakdownRow(state: StudyUiState) {
-    val terms = listOf(
-        Triple("TERM_1", "Term 1", GlacierCyan),
-        Triple("TERM_2", "Term 2", SkyPrism),
-        Triple("TERM_3", "Term 3", PeriwinkleIris),
-        Triple("REVIEW", "Review", AuroraMint)
-    )
+    val accents = listOf(GlacierCyan, SkyPrism, PeriwinkleIris, com.example.ui.theme.AmberPearl)
+    val dynamicTerms = com.example.data.local.termKeysForCount(state.reminderSettings.numberOfTerms)
+        .mapIndexed { idx, key ->
+            Triple(key, com.example.data.local.termLabelForKey(key), accents.getOrElse(idx) { GlacierCyan })
+        }
+    val terms = dynamicTerms + Triple("REVIEW", "Review", AuroraMint)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -707,6 +707,14 @@ fun StudyTaskGlassRow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     GlassBadge(text = "W${task.weekNumber}", accent = accent)
+                    if (task.examPassed) {
+                        GlassBadge(text = "Exam ${task.lastExamScorePercent}%", accent = AuroraMint)
+                    } else if (!task.isCompleted) {
+                        GlassBadge(text = "15-Q Exam", accent = com.example.ui.theme.AmberPearl)
+                    }
+                    if (task.teacherCovered) {
+                        GlassBadge(text = "Teacher Done", accent = PeriwinkleIris)
+                    }
                     Text(
                         text = task.bookTitle,
                         style = MaterialTheme.typography.labelSmall,

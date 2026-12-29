@@ -33,6 +33,7 @@ enum class TaskFilter(val label: String) {
     TERM_1("Term 1"),
     TERM_2("Term 2"),
     TERM_3("Term 3"),
+    TERM_4("Term 4"),
     REVIEW("Review"),
     DONE("Done")
 }
@@ -85,7 +86,9 @@ data class InteractiveExam(
     val isSubmitted: Boolean = false,
     val isGrading: Boolean = false,
     val essayGrades: Map<Int, EssayGradeResult> = emptyMap(),
-    val gradingError: String? = null
+    val gradingError: String? = null,
+    val gatedTaskId: Long? = null,
+    val passThresholdPercent: Int = 70
 ) {
     val totalMaxPoints: Int get() = questions.sumOf { it.maxPoints }
     val earnedPoints: Int
@@ -99,6 +102,8 @@ data class InteractiveExam(
         }
     val scorePercent: Float
         get() = if (totalMaxPoints <= 0) 0f else earnedPoints.toFloat() / totalMaxPoints.toFloat()
+    val isPassed: Boolean
+        get() = isSubmitted && !isGrading && gradingError == null && (scorePercent * 100f) >= passThresholdPercent
 }
 
 // --- AI Narrated Storyboard Video Lesson Models ---
@@ -197,14 +202,21 @@ data class StudyUiState(
     val coachWebSearchEnabled: Boolean = true,
     val coachCanEditPlan: Boolean = true,
     val coachPendingImage: Bitmap? = null,
+    val coachPendingPdf: SelectedPdfPayload? = null,
+    val activeCoachSessionId: String = "default",
     val coachSourcesByMessage: Map<Long, List<WebSourceLink>> = emptyMap(),
     val coachNotesByMessage: Map<Long, String> = emptyMap(),
     val coachPhotosByMessage: Map<Long, Bitmap> = emptyMap(),
+    val coachWebImagesByMessage: Map<Long, List<String>> = emptyMap(),
     val coachPlanEditsByMessage: Map<Long, List<String>> = emptyMap(),
     val coachPlanDiffsByMessage: Map<Long, com.example.data.ai.PlanEditDiff> = emptyMap(),
     val activePlanDiff: com.example.data.ai.PlanEditDiff? = null,
     val undoableCoachEditMessageId: Long? = null,
     val coachImageGenState: VisualPhotoState = VisualPhotoState.Idle,
+    val flashcards: List<com.example.data.local.FlashcardEntity> = emptyList(),
+    val showFlashcardsSheet: Boolean = false,
+    val flashcardsGenerating: Boolean = false,
+    val flashcardsError: String? = null,
     val focusTimer: FocusTimerState = FocusTimerState(),
     val studiedSecondsToday: Int = 0,
     val pdfMergeInProgress: Boolean = false,
@@ -233,6 +245,7 @@ data class StudyUiState(
             TaskFilter.TERM_1 -> tasks.filter { it.term == "TERM_1" }
             TaskFilter.TERM_2 -> tasks.filter { it.term == "TERM_2" }
             TaskFilter.TERM_3 -> tasks.filter { it.term == "TERM_3" }
+            TaskFilter.TERM_4 -> tasks.filter { it.term == "TERM_4" }
             TaskFilter.REVIEW -> tasks.filter { it.term == "REVIEW" }
             TaskFilter.DONE -> tasks.filter { it.isCompleted }
         }

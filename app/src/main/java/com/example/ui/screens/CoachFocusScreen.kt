@@ -46,6 +46,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +57,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +112,10 @@ fun CoachFocusScreen(
     onViewPlanChanges: (com.example.data.ai.PlanEditDiff) -> Unit,
     onAttachPhoto: (Uri) -> Unit,
     onClearPendingPhoto: () -> Unit,
+    onAttachPdf: (Uri) -> Unit = {},
+    onClearPendingPdf: () -> Unit = {},
+    onStartNewChat: () -> Unit = {},
+    onSelectChatSession: (String) -> Unit = {},
     onGenerateCoachPhoto: (String) -> Unit,
     onSelectFocusMinutes: (Int) -> Unit,
     onToggleFocusTimer: () -> Unit,
@@ -117,6 +126,7 @@ fun CoachFocusScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     var inputText by remember { mutableStateOf("") }
+    var zoomedImageUrl by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -125,9 +135,35 @@ fun CoachFocusScreen(
         if (uri != null) onAttachPhoto(uri)
     }
 
-    LaunchedEffect(state.coachMessages.size, state.coachReplyState) {
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onAttachPdf(uri)
+    }
+
+    val sessionMessages = remember(state.coachMessages, state.activeCoachSessionId) {
+        state.coachMessages.filter { it.sessionId == state.activeCoachSessionId }
+    }
+    val sessionChips = remember(state.coachMessages, state.activeCoachSessionId) {
+        val grouped = state.coachMessages.groupBy { it.sessionId }
+        val ids = buildList {
+            add(state.activeCoachSessionId)
+            grouped.keys.forEach { if (it != state.activeCoachSessionId) add(it) }
+        }
+        ids.mapIndexed { idx, sid ->
+            val firstUser = grouped[sid]?.firstOrNull { it.role == "user" }?.content?.take(18)?.trim()
+            val label = when {
+                !firstUser.isNullOrBlank() -> firstUser
+                sid == "default" -> "Main Chat"
+                else -> "Chat ${idx + 1}"
+            }
+            sid to label
+        }
+    }
+
+    LaunchedEffect(sessionMessages.size, state.coachReplyState) {
         val lastIndex = listState.layoutInfo.totalItemsCount - 1
-        if (lastIndex >= 0 && state.coachMessages.isNotEmpty()) {
+        if (lastIndex >= 0 && sessionMessages.isNotEmpty()) {
             listState.animateScrollToItem(lastIndex)
         }
     }
@@ -272,12 +308,53 @@ fun CoachFocusScreen(
                             color = IceWhite
                         )
                     }
-                    if (state.coachMessages.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         LiquidGlassChip(
-                            label = "Clear",
-                            selected = false,
-                            onClick = onClearCoachHistory
+                            label = "New Chat",
+                            selected = true,
+                            accent = GlacierCyan,
+                            onClick = onStartNewChat,
+                            modifier = Modifier.testTag("coach_new_chat_button")
                         )
+                        if (sessionMessages.isNotEmpty()) {
+                            LiquidGlassChip(
+                                label = "Clear",
+                                selected = false,
+                                onClick = onClearCoachHistory
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Chat session switcher chips
+            if (sessionChips.size > 1) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("coach_session_chips"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddComment,
+                            contentDescription = null,
+                            tint = SlateMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        sessionChips.forEach { (sid, label) ->
+                            LiquidGlassChip(
+                                label = label,
+                                selected = sid == state.activeCoachSessionId,
+                                accent = SkyPrism,
+                                onClick = { onSelectChatSession(sid) }
+                            )
+                        }
                     }
                 }
             }
@@ -333,11 +410,11 @@ fun CoachFocusScreen(
             }
 
             // Conversation messages
-            if (state.coachMessages.isEmpty() && state.coachReplyState == CoachReplyState.Idle) {
+            if (sessionMessages.isEmpty() && state.coachReplyState == CoachReplyState.Idle) {
                 item {
                     LiquidGlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Ask anything in Arabic or English, turn on Google Search for web sources, attach a homework photo, or ask me to edit your study plan (add, move, rename, complete, or remove tasks) while Can Edit Plan is ON.",
+                            text = "Ask anything in Arabic or English, attach a PDF (up to 25 MB) or homework photo, start a New Chat anytime, turn on Google Search to see web photos & sources inline, or ask me to edit your study plan while Can Edit Plan is ON.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary,
                             modifier = Modifier.padding(18.dp)
@@ -346,10 +423,11 @@ fun CoachFocusScreen(
                 }
             }
 
-            items(state.coachMessages, key = { it.id }) { message ->
+            items(sessionMessages, key = { it.id }) { message ->
                 val isUser = message.role == "user"
                 val isRtl = message.content.containsArabic()
                 val sources = state.coachSourcesByMessage[message.id].orEmpty()
+                val webImages = state.coachWebImagesByMessage[message.id].orEmpty()
                 val note = state.coachNotesByMessage[message.id]
                 val generatedPhoto = state.coachPhotosByMessage[message.id]
                 val planEdits = state.coachPlanEditsByMessage[message.id].orEmpty()
@@ -414,6 +492,23 @@ fun CoachFocusScreen(
                                         }
                                     }
                                 }
+                                if (!message.attachmentName.isNullOrBlank()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PictureAsPdf,
+                                            contentDescription = null,
+                                            tint = GlacierCyan,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        GlassBadge(
+                                            text = message.attachmentName,
+                                            accent = GlacierCyan
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = message.content,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -469,6 +564,26 @@ fun CoachFocusScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
                                     )
+                                }
+                                if (webImages.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        GlassBadge(text = "SEARCH PHOTOS • ${webImages.size}", accent = PeriwinkleIris)
+                                        webImages.forEach { imageUrl ->
+                                            AsyncImage(
+                                                model = imageUrl,
+                                                contentDescription = "Photo found from Google Search",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(190.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Color.White.copy(alpha = 0.06f))
+                                                    .border(1.dp, GlassRimMid, RoundedCornerShape(14.dp))
+                                                    .clickable { zoomedImageUrl = imageUrl }
+                                                    .testTag("coach_web_image")
+                                            )
+                                        }
+                                    }
                                 }
                                 if (!note.isNullOrBlank()) {
                                     Text(
@@ -612,6 +727,41 @@ fun CoachFocusScreen(
                     .padding(start = 14.dp, end = 14.dp, top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                state.coachPendingPdf?.let { pdf ->
+                    LiquidGlassCard(cornerRadius = 18.dp, accentTint = GlacierCyan) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(GlacierCyan.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, tint = GlacierCyan, modifier = Modifier.size(22.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                GlassBadge(text = "PDF ATTACHED", accent = GlacierCyan)
+                                Text(
+                                    text = "${pdf.fileName} • ${com.example.data.pdf.PdfHelper.formatFileSize(pdf.fileSizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IceWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = onClearPendingPdf) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove PDF", tint = MistSecondary)
+                            }
+                        }
+                    }
+                }
+
                 state.coachPendingImage?.let { bmp ->
                     LiquidGlassCard(cornerRadius = 18.dp, accentTint = AuroraMint) {
                         Row(
@@ -653,6 +803,17 @@ fun CoachFocusScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier.testTag("coach_attach_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AttachFile,
+                                contentDescription = "Attach PDF file",
+                                tint = AuroraMint
+                            )
+                        }
+
                         IconButton(
                             onClick = {
                                 photoPickerLauncher.launch(
@@ -734,7 +895,7 @@ fun CoachFocusScreen(
                             IconButton(
                                 enabled = !isCoachBusy,
                                 onClick = {
-                                    if (inputText.isNotBlank() || state.coachPendingImage != null) {
+                                    if (inputText.isNotBlank() || state.coachPendingImage != null || state.coachPendingPdf != null) {
                                         onSendCoachMessage(inputText)
                                         inputText = ""
                                     }
@@ -748,6 +909,38 @@ fun CoachFocusScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    zoomedImageUrl?.let { url ->
+        Dialog(onDismissRequest = { zoomedImageUrl = null }) {
+            LiquidGlassCard(elevated = true, cornerRadius = 22.dp, accentTint = PeriwinkleIris) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AsyncImage(
+                        model = url,
+                        contentDescription = "Enlarged search photo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LiquidGlassSecondaryButton(
+                            text = "Open Source",
+                            icon = Icons.Rounded.OpenInNew,
+                            onClick = { runCatching { uriHandler.openUri(url) } }
+                        )
+                        IconButton(onClick = { zoomedImageUrl = null }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = IceWhite)
                         }
                     }
                 }

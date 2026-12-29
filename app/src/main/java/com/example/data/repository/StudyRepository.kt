@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.local.CoachMessageEntity
+import com.example.data.local.FlashcardEntity
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyDao
 import com.example.data.local.StudyPlanMetaEntity
@@ -12,11 +13,13 @@ class StudyRepository(private val dao: StudyDao) {
     val books: Flow<List<StudyBookEntity>> = dao.observeBooks()
     val tasks: Flow<List<StudyTaskEntity>> = dao.observeAllTasks()
     val coachMessages: Flow<List<CoachMessageEntity>> = dao.observeCoachMessages()
+    val flashcards: Flow<List<FlashcardEntity>> = dao.observeFlashcards()
 
     suspend fun getBooksSnapshot(): List<StudyBookEntity> = dao.getBooksSnapshot()
     suspend fun getTasksSnapshot(): List<StudyTaskEntity> = dao.getAllTasksSnapshot()
     suspend fun getPlanMetaSnapshot(): StudyPlanMetaEntity? = dao.getPlanMetaSnapshot()
     suspend fun getCoachMessagesSnapshot(): List<CoachMessageEntity> = dao.getCoachMessagesSnapshot()
+    suspend fun getFlashcardsSnapshot(): List<FlashcardEntity> = dao.getFlashcardsSnapshot()
 
     suspend fun upsertPlanMeta(meta: StudyPlanMetaEntity) {
         dao.upsertPlanMeta(meta)
@@ -56,11 +59,18 @@ class StudyRepository(private val dao: StudyDao) {
         }
     }
 
+    suspend fun restoreFlashcards(cards: List<FlashcardEntity>) {
+        if (cards.isNotEmpty()) {
+            dao.insertFlashcards(cards)
+        }
+    }
+
     suspend fun clearAllUserLocalData() {
         dao.clearTasks()
         dao.clearBooks()
         dao.clearPlanMeta()
         dao.clearCoachMessages()
+        dao.clearFlashcards()
     }
 
     suspend fun restorePlanSnapshot(
@@ -94,6 +104,10 @@ class StudyRepository(private val dao: StudyDao) {
         dao.updateTaskCompletion(taskId, completed)
     }
 
+    suspend fun updateTaskExamResult(taskId: Long, completed: Boolean, examPassed: Boolean, scorePercent: Int) {
+        dao.updateTaskExamResult(taskId, completed, examPassed, scorePercent.coerceIn(0, 100))
+    }
+
     suspend fun saveTaskExplanation(taskId: Long, explanation: String) {
         dao.updateTaskExplanation(taskId, explanation)
     }
@@ -122,17 +136,49 @@ class StudyRepository(private val dao: StudyDao) {
         dao.clearPlanMeta()
     }
 
-    suspend fun addCoachMessage(role: String, content: String, planDiffJson: String? = null): Long {
+    suspend fun addCoachMessage(
+        role: String,
+        content: String,
+        planDiffJson: String? = null,
+        sessionId: String = "default",
+        attachmentName: String? = null,
+        imageUrlsJson: String? = null
+    ): Long {
         return dao.insertCoachMessage(
             CoachMessageEntity(
                 role = role,
                 content = content,
-                planDiffJson = planDiffJson
+                planDiffJson = planDiffJson,
+                sessionId = sessionId.ifBlank { "default" },
+                attachmentName = attachmentName,
+                imageUrlsJson = imageUrlsJson
             )
         )
     }
 
+    suspend fun clearCoachSession(sessionId: String) {
+        dao.clearCoachSession(sessionId.ifBlank { "default" })
+    }
+
     suspend fun clearCoachMessages() {
         dao.clearCoachMessages()
+    }
+
+    suspend fun insertFlashcards(cards: List<FlashcardEntity>) {
+        if (cards.isNotEmpty()) {
+            dao.insertFlashcards(cards)
+        }
+    }
+
+    suspend fun markFlashcardShown(cardId: Long, shownAtMs: Long = System.currentTimeMillis()) {
+        dao.markFlashcardShown(cardId, shownAtMs)
+    }
+
+    suspend fun deleteFlashcard(cardId: Long) {
+        dao.deleteFlashcardById(cardId)
+    }
+
+    suspend fun clearFlashcards() {
+        dao.clearFlashcards()
     }
 }

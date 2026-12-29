@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -68,7 +69,9 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.StudentSetupScreen
 import com.example.ui.screens.YearPlanScreen
+import com.example.reminders.StudyReminderScheduler
 import com.example.ui.sheets.AddPdfSheet
+import com.example.ui.sheets.FlashcardsSheet
 import com.example.ui.sheets.InteractiveExamSheet
 import com.example.ui.sheets.PlanDiffSheet
 import com.example.ui.sheets.TaskDetailSheet
@@ -82,11 +85,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val pendingOpenFlashcards = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // Configure Firebase App Check with launch intent before UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
+        pendingOpenFlashcards.value = intent?.getBooleanExtra(StudyReminderScheduler.EXTRA_OPEN_FLASHCARDS, false) == true
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -95,14 +101,28 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             YoussefStudyTheme {
-                FullMarkRoot()
+                FullMarkRoot(
+                    openFlashcardsRequest = pendingOpenFlashcards.value,
+                    onConsumeFlashcardsRequest = { pendingOpenFlashcards.value = false }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(StudyReminderScheduler.EXTRA_OPEN_FLASHCARDS, false)) {
+            pendingOpenFlashcards.value = true
         }
     }
 }
 
 @Composable
-private fun FullMarkRoot() {
+private fun FullMarkRoot(
+    openFlashcardsRequest: Boolean = false,
+    onConsumeFlashcardsRequest: () -> Unit = {}
+) {
     val context = LocalContext.current
     val accountStore = remember(context) { LocalAccountStore(context) }
 
@@ -156,6 +176,13 @@ private fun FullMarkRoot() {
                         )
                     } else {
                         cloudChecked = true
+                    }
+                }
+
+                LaunchedEffect(openFlashcardsRequest) {
+                    if (openFlashcardsRequest) {
+                        vm.openFlashcardsSheet()
+                        onConsumeFlashcardsRequest()
                     }
                 }
 
@@ -309,6 +336,10 @@ private fun YoussefStudyApp(
                         onViewPlanChanges = viewModel::openPlanDiff,
                         onAttachPhoto = viewModel::attachCoachPhotoFromUri,
                         onClearPendingPhoto = viewModel::clearCoachPendingImage,
+                        onAttachPdf = viewModel::attachCoachPdfFromUri,
+                        onClearPendingPdf = viewModel::clearCoachPendingPdf,
+                        onStartNewChat = viewModel::startNewCoachChat,
+                        onSelectChatSession = viewModel::selectCoachSession,
                         onGenerateCoachPhoto = viewModel::requestCoachDiagramPhoto,
                         onSelectFocusMinutes = viewModel::setFocusMinutes,
                         onToggleFocusTimer = viewModel::toggleFocusTimer,
@@ -428,7 +459,23 @@ private fun YoussefStudyApp(
                 onParseScheduleText = viewModel::parseAndAddTeacherSchedule,
                 onUpdateSettings = viewModel::updateReminderSettings,
                 onTestNotification = viewModel::testReminderNotification,
+                onTestMissedTaskAlert = viewModel::testMissedTaskAlert,
+                onTestFlashcardNotification = viewModel::testFlashcardNotification,
+                onOpenFlashcards = viewModel::openFlashcardsSheet,
                 onDismiss = viewModel::dismissTeacherScheduleSheet
+            )
+        }
+
+        if (state.showFlashcardsSheet) {
+            FlashcardsSheet(
+                cards = state.flashcards,
+                isGenerating = state.flashcardsGenerating,
+                errorMessage = state.flashcardsError,
+                hasBooks = state.hasPlan,
+                onGenerateClick = viewModel::generateAiFlashcards,
+                onDeleteCard = viewModel::deleteFlashcard,
+                onMarkCardSeen = viewModel::markFlashcardSeen,
+                onDismiss = viewModel::dismissFlashcardsSheet
             )
         }
 

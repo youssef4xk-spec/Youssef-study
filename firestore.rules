@@ -110,6 +110,13 @@ service cloud.firestore {
         (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
         (!('studiedSecondsDateKey' in data) || (data.studiedSecondsDateKey is string && data.studiedSecondsDateKey.size() <= 20)) &&
         (!('studiedSecondsToday' in data) || (data.studiedSecondsToday is int && data.studiedSecondsToday >= 0 && data.studiedSecondsToday <= 86400)) &&
+        (!('numberOfTerms' in data) || (data.numberOfTerms is int && data.numberOfTerms >= 1 && data.numberOfTerms <= 4)) &&
+        (!('missedTaskReminderEnabled' in data) || data.missedTaskReminderEnabled is bool) &&
+        (!('missedTaskHour' in data) || (data.missedTaskHour is int && data.missedTaskHour >= 0 && data.missedTaskHour <= 23)) &&
+        (!('missedTaskMinute' in data) || (data.missedTaskMinute is int && data.missedTaskMinute >= 0 && data.missedTaskMinute <= 59)) &&
+        (!('flashcardReminderEnabled' in data) || data.flashcardReminderEnabled is bool) &&
+        (!('flashcardHour' in data) || (data.flashcardHour is int && data.flashcardHour >= 0 && data.flashcardHour <= 23)) &&
+        (!('flashcardMinute' in data) || (data.flashcardMinute is int && data.flashcardMinute >= 0 && data.flashcardMinute <= 59)) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -148,6 +155,8 @@ service cloud.firestore {
         data.accentKey.size() <= 40 &&
         data.addedAtMs is int &&
         data.addedAtMs >= 0 &&
+        (!('assignedTerm' in data) || (data.assignedTerm is string && data.assignedTerm in ['ALL', 'TERM_1', 'TERM_2', 'TERM_3', 'TERM_4'])) &&
+        (!('teacherCoveredTopics' in data) || (data.teacherCoveredTopics is string && data.teacherCoveredTopics.size() <= 2000)) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -173,7 +182,7 @@ service cloud.firestore {
         data.description is string &&
         data.description.size() <= 2000 &&
         data.term is string &&
-        data.term in ['TERM_1', 'TERM_2', 'TERM_3', 'REVIEW'] &&
+        data.term in ['TERM_1', 'TERM_2', 'TERM_3', 'TERM_4', 'REVIEW'] &&
         data.weekNumber is int &&
         data.weekNumber >= 1 &&
         data.weekNumber <= 104 &&
@@ -186,6 +195,9 @@ service cloud.firestore {
         data.priority in ['CORE', 'HIGH', 'REVIEW'] &&
         data.isCompleted is bool &&
         (!('aiExplanation' in data) || data.aiExplanation == null || (data.aiExplanation is string && data.aiExplanation.size() <= 20000)) &&
+        (!('examPassed' in data) || data.examPassed is bool) &&
+        (!('lastExamScorePercent' in data) || (data.lastExamScorePercent is int && data.lastExamScorePercent >= 0 && data.lastExamScorePercent <= 100)) &&
+        (!('teacherCovered' in data) || data.teacherCovered is bool) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -203,6 +215,34 @@ service cloud.firestore {
         data.timestampMs is int &&
         data.timestampMs >= 0 &&
         (!('planDiffJson' in data) || data.planDiffJson == null || (data.planDiffJson is string && data.planDiffJson.size() <= 30000)) &&
+        (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64)) &&
+        (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 300)) &&
+        (!('imageUrlsJson' in data) || data.imageUrlsJson == null || (data.imageUrlsJson is string && data.imageUrlsJson.size() <= 4000)) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidFlashcard(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.localId is int &&
+        data.localId > 0 &&
+        data.bookId is int &&
+        data.bookId >= 0 &&
+        data.subject is string &&
+        data.subject.size() <= 120 &&
+        data.chapterName is string &&
+        data.chapterName.size() <= 200 &&
+        data.frontQuestion is string &&
+        data.frontQuestion.size() >= 1 &&
+        data.frontQuestion.size() <= 500 &&
+        data.backAnswer is string &&
+        data.backAnswer.size() >= 1 &&
+        data.backAnswer.size() <= 1000 &&
+        data.createdAtMs is int &&
+        data.createdAtMs >= 0 &&
+        data.lastShownAtMs is int &&
+        data.lastShownAtMs >= 0 &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -245,7 +285,7 @@ service cloud.firestore {
         allow create, update: if isValidId(userId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'wakeUpAlarmEnabled', 'wakeUpHour', 'wakeUpMinute', 'sleepAlarmEnabled', 'sleepHour', 'sleepMinute', 'studyYearEndDateMillis', 'gender', 'age', 'onboardingCompleted', 'studiedSecondsDateKey', 'studiedSecondsToday', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'wakeUpAlarmEnabled', 'wakeUpHour', 'wakeUpMinute', 'sleepAlarmEnabled', 'sleepHour', 'sleepMinute', 'studyYearEndDateMillis', 'numberOfTerms', 'missedTaskReminderEnabled', 'missedTaskHour', 'missedTaskMinute', 'flashcardReminderEnabled', 'flashcardHour', 'flashcardMinute', 'gender', 'age', 'onboardingCompleted', 'studiedSecondsDateKey', 'studiedSecondsToday', 'updatedAt']) &&
           isValidSettings(incoming(), userId);
       }
 
@@ -267,7 +307,7 @@ service cloud.firestore {
           isValidId(bookId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'localId', 'title', 'subject', 'fileName', 'fileSizeBytes', 'pageCount', 'summary', 'chapterCount', 'accentKey', 'addedAtMs', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'localId', 'title', 'subject', 'fileName', 'fileSizeBytes', 'pageCount', 'summary', 'chapterCount', 'accentKey', 'addedAtMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'title', 'subject', 'fileName', 'fileSizeBytes', 'pageCount', 'summary', 'chapterCount', 'accentKey', 'addedAtMs', 'assignedTerm', 'teacherCoveredTopics', 'updatedAt']) &&
           isValidBook(incoming(), userId);
       }
 
@@ -280,7 +320,7 @@ service cloud.firestore {
           isValidId(taskId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'localId', 'bookId', 'bookTitle', 'subject', 'accentKey', 'title', 'chapterName', 'description', 'term', 'weekNumber', 'estimatedMinutes', 'taskType', 'priority', 'isCompleted', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'localId', 'bookId', 'bookTitle', 'subject', 'accentKey', 'title', 'chapterName', 'description', 'term', 'weekNumber', 'estimatedMinutes', 'taskType', 'priority', 'isCompleted', 'aiExplanation', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'bookId', 'bookTitle', 'subject', 'accentKey', 'title', 'chapterName', 'description', 'term', 'weekNumber', 'estimatedMinutes', 'taskType', 'priority', 'isCompleted', 'aiExplanation', 'examPassed', 'lastExamScorePercent', 'teacherCovered', 'updatedAt']) &&
           isValidTask(incoming(), userId);
       }
 
@@ -293,8 +333,21 @@ service cloud.firestore {
           isValidId(messageId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'localId', 'role', 'content', 'timestampMs', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'localId', 'role', 'content', 'timestampMs', 'planDiffJson', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'role', 'content', 'timestampMs', 'planDiffJson', 'sessionId', 'attachmentName', 'imageUrlsJson', 'updatedAt']) &&
           isValidCoachMessage(incoming(), userId);
+      }
+
+      // Daily study flashcards deck
+      match /flashcards/{cardId} {
+        allow get: if isValidId(userId) && isValidId(cardId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(cardId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(cardId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'localId', 'bookId', 'subject', 'chapterName', 'frontQuestion', 'backAnswer', 'createdAtMs', 'lastShownAtMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'bookId', 'subject', 'chapterName', 'frontQuestion', 'backAnswer', 'createdAtMs', 'lastShownAtMs', 'updatedAt']) &&
+          isValidFlashcard(incoming(), userId);
       }
     }
   }

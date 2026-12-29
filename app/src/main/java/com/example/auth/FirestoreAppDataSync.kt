@@ -3,6 +3,7 @@ package com.example.auth
 import android.content.Context
 import android.util.Log
 import com.example.data.local.CoachMessageEntity
+import com.example.data.local.FlashcardEntity
 import com.example.data.local.ReminderSettings
 import com.example.data.local.SchedulePreferences
 import com.example.data.local.StudentRoutineProfile
@@ -36,12 +37,14 @@ object FirestoreAppDataSync {
     private const val BOOKS = "books"
     private const val TASKS = "tasks"
     private const val COACH_MESSAGES = "coachMessages"
+    private const val FLASHCARDS = "flashcards"
 
     private const val DOC_PLAN_META = "planMeta"
     private const val DOC_SETTINGS = "settings"
     private const val DOC_AVATAR = "avatar"
 
-    private val VALID_TERMS = setOf("TERM_1", "TERM_2", "TERM_3", "REVIEW")
+    private val VALID_TERMS = setOf("TERM_1", "TERM_2", "TERM_3", "TERM_4", "REVIEW")
+    private val VALID_BOOK_TERMS = setOf("ALL", "TERM_1", "TERM_2", "TERM_3", "TERM_4")
     private val VALID_TYPES = setOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE")
     private val VALID_PRIORITIES = setOf("CORE", "HIGH", "REVIEW")
     private val VALID_LANGUAGES = setOf("AUTO", "ARABIC", "ENGLISH")
@@ -95,6 +98,13 @@ object FirestoreAppDataSync {
                     "sleepHour" to settings.sleepHour.coerceIn(0, 23),
                     "sleepMinute" to settings.sleepMinute.coerceIn(0, 59),
                     "studyYearEndDateMillis" to settings.studyYearEndDateMillis.coerceAtLeast(0L),
+                    "numberOfTerms" to settings.numberOfTerms.coerceIn(1, 4),
+                    "missedTaskReminderEnabled" to settings.missedTaskReminderEnabled,
+                    "missedTaskHour" to settings.missedTaskHour.coerceIn(0, 23),
+                    "missedTaskMinute" to settings.missedTaskMinute.coerceIn(0, 59),
+                    "flashcardReminderEnabled" to settings.flashcardReminderEnabled,
+                    "flashcardHour" to settings.flashcardHour.coerceIn(0, 23),
+                    "flashcardMinute" to settings.flashcardMinute.coerceIn(0, 59),
                     "gender" to (profile.gender.lowercase().takeIf { it in VALID_GENDERS } ?: ""),
                     "age" to profile.age.coerceIn(8, 99),
                     "onboardingCompleted" to profile.onboardingCompleted,
@@ -229,6 +239,47 @@ object FirestoreAppDataSync {
         }
     }
 
+    suspend fun deleteCoachSessionMessages(context: Context, sessionId: String) {
+        val (_, root) = userRoot(context) ?: return
+        val target = sessionId.ifBlank { "default" }
+        runSafely("deleteCoachSessionMessages") {
+            val docs = root.collection(COACH_MESSAGES).get().await().documents.filter { doc ->
+                val docSession = doc.getString("sessionId")?.ifBlank { "default" } ?: "default"
+                docSession == target
+            }
+            docs.chunked(400).forEach { chunk ->
+                val db = FirestoreUserSync.getDb(context) ?: return@runSafely
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+    }
+
+    suspend fun upsertFlashcardsBatch(context: Context, cards: List<FlashcardEntity>) {
+        val (uid, root) = userRoot(context) ?: return
+        if (cards.isEmpty()) return
+        runSafely("upsertFlashcardsBatch") {
+            val db = FirestoreUserSync.getDb(context) ?: return@runSafely
+            cards.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { card ->
+                    val docId = safeDocId(card.id) ?: return@forEach
+                    batch.set(root.collection(FLASHCARDS).document(docId), buildFlashcardMap(uid, card))
+                }
+                batch.commit().await()
+            }
+        }
+    }
+
+    suspend fun deleteFlashcard(context: Context, cardId: Long) {
+        val (_, root) = userRoot(context) ?: return
+        val docId = safeDocId(cardId) ?: return
+        runSafely("deleteFlashcard") {
+            root.collection(FLASHCARDS).document(docId).delete().await()
+        }
+    }
+
     /**
      * Runs once after login / app start:
      * - Isolates devices when a different Firebase user logs in (clears old local Room rows).
@@ -309,6 +360,18 @@ object FirestoreAppDataSync {
                 localMessages.forEach { upsertCoachMessage(context, it); backedUpCount++ }
             }
 
+            // 3b. Daily Flashcards
+            val localCards = repository.getFlashcardsSnapshot()
+            val cloudCardsSnap = runCatching { root.collection(FLASHCARDS).get().await() }.getOrNull()
+            val cloudCards = cloudCardsSnap?.documents?.mapNotNull { parseFlashcard(it.data) }.orEmpty()
+            if (localCards.isEmpty() && cloudCards.isNotEmpty()) {
+                repository.restoreFlashcards(cloudCards)
+                restoredCount += cloudCards.size
+            } else if (localCards.isNotEmpty() && cloudCards.isEmpty()) {
+                upsertFlashcardsBatch(context, localCards)
+                backedUpCount += localCards.size
+            }
+
             // 4. Settings (teacher lessons, reminders, AI Coach edit permission, language)
             val cloudSettingsSnap = root.collection(APP_DATA).document(DOC_SETTINGS).get().await()
             val localLessons = SchedulePreferences.loadTeacherLessons(context)
@@ -342,6 +405,13 @@ object FirestoreAppDataSync {
                     val sleepHour = (cloudSettingsSnap.getLong("sleepHour") ?: 23L).toInt().coerceIn(0, 23)
                     val sleepMinute = (cloudSettingsSnap.getLong("sleepMinute") ?: 0L).toInt().coerceIn(0, 59)
                     val yearEndMillis = (cloudSettingsSnap.getLong("studyYearEndDateMillis") ?: 0L).coerceAtLeast(0L)
+                    val numberOfTerms = (cloudSettingsSnap.getLong("numberOfTerms") ?: 3L).toInt().coerceIn(1, 4)
+                    val missedEnabled = cloudSettingsSnap.getBoolean("missedTaskReminderEnabled") ?: true
+                    val missedHour = (cloudSettingsSnap.getLong("missedTaskHour") ?: 21L).toInt().coerceIn(0, 23)
+                    val missedMinute = (cloudSettingsSnap.getLong("missedTaskMinute") ?: 0L).toInt().coerceIn(0, 59)
+                    val flashEnabled = cloudSettingsSnap.getBoolean("flashcardReminderEnabled") ?: true
+                    val flashHour = (cloudSettingsSnap.getLong("flashcardHour") ?: 19L).toInt().coerceIn(0, 23)
+                    val flashMinute = (cloudSettingsSnap.getLong("flashcardMinute") ?: 0L).toInt().coerceIn(0, 59)
                     val canEdit = cloudSettingsSnap.getBoolean("coachCanEditPlan") ?: true
                     val langName = cloudSettingsSnap.getString("preferredLanguage")?.takeIf { it in VALID_LANGUAGES }
                     val gender = cloudSettingsSnap.getString("gender")?.lowercase()?.takeIf { it in VALID_GENDERS }.orEmpty()
@@ -369,7 +439,14 @@ object FirestoreAppDataSync {
                             sleepAlarmEnabled = sleepEnabled,
                             sleepHour = sleepHour,
                             sleepMinute = sleepMinute,
-                            studyYearEndDateMillis = if (yearEndMillis > 0L) yearEndMillis else curSettings.studyYearEndDateMillis
+                            studyYearEndDateMillis = if (yearEndMillis > 0L) yearEndMillis else curSettings.studyYearEndDateMillis,
+                            numberOfTerms = numberOfTerms,
+                            missedTaskReminderEnabled = missedEnabled,
+                            missedTaskHour = missedHour,
+                            missedTaskMinute = missedMinute,
+                            flashcardReminderEnabled = flashEnabled,
+                            flashcardHour = flashHour,
+                            flashcardMinute = flashMinute
                         )
                     )
                     SchedulePreferences.saveStudentRoutineProfile(
@@ -430,6 +507,8 @@ object FirestoreAppDataSync {
         "chapterCount" to book.chapterCount.coerceAtLeast(0),
         "accentKey" to book.accentKey.take(40),
         "addedAtMs" to book.addedAtMs.coerceAtLeast(0L),
+        "assignedTerm" to (book.assignedTerm.takeIf { it in VALID_BOOK_TERMS } ?: "ALL"),
+        "teacherCoveredTopics" to book.teacherCoveredTopics.take(2000),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
@@ -450,6 +529,9 @@ object FirestoreAppDataSync {
         "priority" to (task.priority.takeIf { it in VALID_PRIORITIES } ?: "CORE"),
         "isCompleted" to task.isCompleted,
         "aiExplanation" to task.aiExplanation?.take(20_000),
+        "examPassed" to task.examPassed,
+        "lastExamScorePercent" to task.lastExamScorePercent.coerceIn(0, 100),
+        "teacherCovered" to task.teacherCovered,
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
@@ -460,8 +542,24 @@ object FirestoreAppDataSync {
         "content" to msg.content.trim().take(16_000),
         "timestampMs" to msg.timestampMs.coerceAtLeast(0L),
         "planDiffJson" to msg.planDiffJson?.take(30_000),
+        "sessionId" to msg.sessionId.ifBlank { "default" }.take(64),
+        "attachmentName" to msg.attachmentName?.take(300),
+        "imageUrlsJson" to msg.imageUrlsJson?.take(4_000),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null }
+
+    private fun buildFlashcardMap(uid: String, card: FlashcardEntity): Map<String, Any> = mapOf(
+        "userId" to uid,
+        "localId" to card.id,
+        "bookId" to card.bookId.coerceAtLeast(0L),
+        "subject" to card.subject.take(120),
+        "chapterName" to card.chapterName.take(200),
+        "frontQuestion" to card.frontQuestion.ifBlank { "Study Question" }.take(500),
+        "backAnswer" to card.backAnswer.ifBlank { "Key Answer" }.take(1000),
+        "createdAtMs" to card.createdAtMs.coerceAtLeast(0L),
+        "lastShownAtMs" to card.lastShownAtMs.coerceAtLeast(0L),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
 
     private fun parsePlanMeta(data: Map<String, Any>?): StudyPlanMetaEntity? {
         if (data == null) return null
@@ -490,7 +588,9 @@ object FirestoreAppDataSync {
             summary = data["summary"] as? String ?: "",
             chapterCount = ((data["chapterCount"] as? Long) ?: 0L).toInt(),
             accentKey = data["accentKey"] as? String ?: "cyan",
-            addedAtMs = (data["addedAtMs"] as? Long) ?: System.currentTimeMillis()
+            addedAtMs = (data["addedAtMs"] as? Long) ?: System.currentTimeMillis(),
+            assignedTerm = (data["assignedTerm"] as? String)?.takeIf { it in VALID_BOOK_TERMS } ?: "ALL",
+            teacherCoveredTopics = data["teacherCoveredTopics"] as? String ?: ""
         )
     }
 
@@ -514,7 +614,10 @@ object FirestoreAppDataSync {
             taskType = (data["taskType"] as? String)?.takeIf { it in VALID_TYPES } ?: "LEARN",
             priority = (data["priority"] as? String)?.takeIf { it in VALID_PRIORITIES } ?: "CORE",
             isCompleted = data["isCompleted"] as? Boolean ?: false,
-            aiExplanation = data["aiExplanation"] as? String
+            aiExplanation = data["aiExplanation"] as? String,
+            examPassed = data["examPassed"] as? Boolean ?: false,
+            lastExamScorePercent = ((data["lastExamScorePercent"] as? Long) ?: 0L).toInt().coerceIn(0, 100),
+            teacherCovered = data["teacherCovered"] as? Boolean ?: false
         )
     }
 
@@ -527,7 +630,27 @@ object FirestoreAppDataSync {
             role = if (data["role"] == "model") "model" else "user",
             content = content,
             timestampMs = (data["timestampMs"] as? Long) ?: System.currentTimeMillis(),
-            planDiffJson = data["planDiffJson"] as? String
+            planDiffJson = data["planDiffJson"] as? String,
+            sessionId = (data["sessionId"] as? String)?.takeIf { it.isNotBlank() } ?: "default",
+            attachmentName = data["attachmentName"] as? String,
+            imageUrlsJson = data["imageUrlsJson"] as? String
+        )
+    }
+
+    private fun parseFlashcard(data: Map<String, Any>?): FlashcardEntity? {
+        if (data == null) return null
+        val localId = (data["localId"] as? Long)?.takeIf { it > 0L } ?: return null
+        val q = (data["frontQuestion"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+        val a = (data["backAnswer"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+        return FlashcardEntity(
+            id = localId,
+            bookId = (data["bookId"] as? Long) ?: 0L,
+            subject = data["subject"] as? String ?: "",
+            chapterName = data["chapterName"] as? String ?: "",
+            frontQuestion = q,
+            backAnswer = a,
+            createdAtMs = (data["createdAtMs"] as? Long) ?: System.currentTimeMillis(),
+            lastShownAtMs = (data["lastShownAtMs"] as? Long) ?: 0L
         )
     }
 

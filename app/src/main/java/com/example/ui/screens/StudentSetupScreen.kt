@@ -149,6 +149,7 @@ fun StudentSetupScreen(
             }
         )
     }
+    var numberOfTerms by remember { mutableIntStateOf(initialSettings.numberOfTerms.coerceIn(1, 4)) }
 
     var showWakePicker by remember { mutableStateOf(false) }
     var showSleepPicker by remember { mutableStateOf(false) }
@@ -180,7 +181,8 @@ fun StudentSetupScreen(
             sleepAlarmEnabled = sleepEnabled,
             sleepHour = sleepHour.coerceIn(0, 23),
             sleepMinute = sleepMinute.coerceIn(0, 59),
-            studyYearEndDateMillis = endDateMillis
+            studyYearEndDateMillis = endDateMillis,
+            numberOfTerms = numberOfTerms.coerceIn(1, 4)
         )
         onComplete(nextProfile, nextSettings)
     }
@@ -334,7 +336,9 @@ fun StudentSetupScreen(
                         else -> StudyYearEndStep(
                             endDateMillis = endDateMillis,
                             onSelectEndDate = { endDateMillis = it },
-                            onOpenDatePicker = { showDatePicker = true }
+                            onOpenDatePicker = { showDatePicker = true },
+                            numberOfTerms = numberOfTerms,
+                            onSelectNumberOfTerms = { numberOfTerms = it.coerceIn(1, 4) }
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -944,7 +948,9 @@ private fun AlarmTimeCard(
 private fun StudyYearEndStep(
     endDateMillis: Long,
     onSelectEndDate: (Long) -> Unit,
-    onOpenDatePicker: () -> Unit
+    onOpenDatePicker: () -> Unit,
+    numberOfTerms: Int,
+    onSelectNumberOfTerms: (Int) -> Unit
 ) {
     val weeksRemaining = computeRemainingStudyWeeks(endDateMillis)
 
@@ -1044,6 +1050,44 @@ private fun StudyYearEndStep(
             ) {
                 QuickDateChip("Next June", nextMonthOccurrenceMillis(Calendar.JUNE, 20), endDateMillis, onSelectEndDate, Modifier.weight(1f))
                 QuickDateChip("Next July", nextMonthOccurrenceMillis(Calendar.JULY, 15), endDateMillis, onSelectEndDate, Modifier.weight(1f))
+            }
+        }
+    }
+
+    LiquidGlassCard(
+        cornerRadius = 22.dp,
+        accentTint = PeriwinkleIris,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Terms in Your Studying Year",
+                style = MaterialTheme.typography.titleMedium,
+                color = IceWhite
+            )
+            Text(
+                text = "Plans start with Term 1 and split your syllabus evenly across your terms plus final review.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MistSecondary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(1, 2, 3, 4).forEach { count ->
+                    LiquidGlassChip(
+                        label = if (count == 1) "1 Term" else "$count Terms",
+                        selected = numberOfTerms == count,
+                        accent = PeriwinkleIris,
+                        onClick = { onSelectNumberOfTerms(count) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }

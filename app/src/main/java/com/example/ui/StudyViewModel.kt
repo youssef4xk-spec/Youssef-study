@@ -10,11 +10,13 @@ import com.example.auth.FirestoreAppDataSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import android.os.SystemClock
+import com.example.data.ai.CoachImageHelper
 import com.example.data.ai.CoachPlanEditor
 import com.example.data.ai.PlanEditDiff
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
 import com.example.data.local.DailyScheduleEngine
+import com.example.data.local.FlashcardEntity
 import com.example.data.local.ReminderSettings
 import com.example.data.local.SchedulePreferences
 import com.example.data.local.StudentRoutineProfile
@@ -23,6 +25,7 @@ import com.example.data.local.StudyDatabase
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
 import com.example.data.local.TeacherLesson
+import java.util.UUID
 import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
 import com.example.data.pdf.SelectedPdfPayload
@@ -113,6 +116,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { current ->
                     val hydratedDiffs = current.coachPlanDiffsByMessage.toMutableMap()
                     val hydratedEdits = current.coachPlanEditsByMessage.toMutableMap()
+                    val hydratedWebImages = current.coachWebImagesByMessage.toMutableMap()
                     messages.forEach { msg ->
                         if (msg.planDiffJson != null && !hydratedDiffs.containsKey(msg.id)) {
                             val parsed = PlanEditDiff.fromJson(msg.planDiffJson)
@@ -125,13 +129,25 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                        if (!msg.imageUrlsJson.isNullOrBlank() && !hydratedWebImages.containsKey(msg.id)) {
+                            val urls = CoachImageHelper.fromJson(msg.imageUrlsJson)
+                            if (urls.isNotEmpty()) {
+                                hydratedWebImages[msg.id] = urls
+                            }
+                        }
                     }
                     current.copy(
                         coachMessages = messages,
                         coachPlanDiffsByMessage = hydratedDiffs,
-                        coachPlanEditsByMessage = hydratedEdits
+                        coachPlanEditsByMessage = hydratedEdits,
+                        coachWebImagesByMessage = hydratedWebImages
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.flashcards.collect { cards ->
+                _uiState.update { it.copy(flashcards = cards) }
             }
         }
     }
@@ -317,6 +333,75 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun testMissedTaskAlert() {
+        StudyReminderScheduler.triggerImmediateMissedTaskCheck(getApplication())
+        _uiState.update { it.copy(statusBanner = "Checking missed tasks & sending alert...") }
+    }
+
+    fun testFlashcardNotification() {
+        StudyReminderScheduler.triggerImmediateFlashcardPreview(getApplication())
+        _uiState.update { it.copy(statusBanner = "Daily flashcard notification sent!") }
+    }
+
+    fun openFlashcardsSheet() {
+        _uiState.update { it.copy(showFlashcardsSheet = true, flashcardsError = null) }
+    }
+
+    fun dismissFlashcardsSheet() {
+        _uiState.update { it.copy(showFlashcardsSheet = false, flashcardsError = null) }
+    }
+
+    fun generateAiFlashcards() {
+        val state = _uiState.value
+        if (state.flashcardsGenerating) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(flashcardsGenerating = true, flashcardsError = null) }
+            try {
+                ensureFirebaseReady()
+                val generated = runWithAppCheckRetry {
+                    mediaExamAi.generateFlashcards(state.books, state.tasks, state.preferredLanguage)
+                }
+                repository.insertFlashcards(generated)
+                val savedCards = repository.getFlashcardsSnapshot()
+                FirestoreAppDataSync.upsertFlashcardsBatch(getApplication(), savedCards)
+                _uiState.update {
+                    it.copy(
+                        flashcardsGenerating = false,
+                        statusBanner = "Added ${generated.size} new study flashcards!"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Flashcard generation failed", e)
+                _uiState.update {
+                    it.copy(
+                        flashcardsGenerating = false,
+                        flashcardsError = formatAiErrorMessage(e)
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteFlashcard(cardId: Long) {
+        viewModelScope.launch {
+            repository.deleteFlashcard(cardId)
+            FirestoreAppDataSync.deleteFlashcard(getApplication(), cardId)
+        }
+    }
+
+    fun markFlashcardSeen(cardId: Long) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            repository.markFlashcardShown(cardId, now)
+            val card = repository.getFlashcardsSnapshot().firstOrNull { it.id == cardId }
+            if (card != null) {
+                FirestoreAppDataSync.upsertFlashcardsBatch(getApplication(), listOf(card))
+            }
+        }
+    }
+
     fun toggleCoachWebSearch() {
         _uiState.update { it.copy(coachWebSearchEnabled = !it.coachWebSearchEnabled) }
     }
@@ -439,10 +524,77 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(coachPendingImage = null) }
     }
 
+    fun startNewCoachChat() {
+        val newSessionId = "chat_" + UUID.randomUUID().toString().replace("-", "").take(8)
+        _uiState.update {
+            it.copy(
+                activeCoachSessionId = newSessionId,
+                coachPendingImage = null,
+                coachPendingPdf = null,
+                coachReplyState = CoachReplyState.Idle,
+                coachImageGenState = VisualPhotoState.Idle,
+                statusBanner = "Started a new AI Coach chat."
+            )
+        }
+    }
+
+    fun selectCoachSession(sessionId: String) {
+        val target = sessionId.ifBlank { "default" }
+        _uiState.update {
+            it.copy(
+                activeCoachSessionId = target,
+                coachPendingImage = null,
+                coachPendingPdf = null,
+                coachReplyState = CoachReplyState.Idle
+            )
+        }
+    }
+
+    fun attachCoachPdfFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val payload = PdfHelper.readPdf(getApplication(), uri)
+                when {
+                    !payload.validationError.isNullOrBlank() -> {
+                        _uiState.update { it.copy(statusBanner = payload.validationError) }
+                    }
+                    payload.isTooLargeForInline -> {
+                        _uiState.update {
+                            it.copy(
+                                statusBanner = "\"${payload.fileName}\" exceeds 25 MB (${PdfHelper.formatFileSize(payload.fileSizeBytes)})."
+                            )
+                        }
+                    }
+                    payload.pdfBytes == null || payload.pdfBytes.isEmpty() -> {
+                        _uiState.update { it.copy(statusBanner = "Could not read the selected PDF file.") }
+                    }
+                    else -> {
+                        _uiState.update {
+                            it.copy(
+                                coachPendingPdf = payload,
+                                statusBanner = "Attached ${payload.fileName} (${PdfHelper.formatFileSize(payload.fileSizeBytes)}) to AI Coach."
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed attaching PDF to AI Coach", e)
+                _uiState.update { it.copy(statusBanner = "Could not attach that PDF file.") }
+            }
+        }
+    }
+
+    fun clearCoachPendingPdf() {
+        _uiState.update { it.copy(coachPendingPdf = null) }
+    }
+
     fun requestCoachDiagramPhoto(topicPrompt: String) {
         val clean = topicPrompt.trim()
         if (clean.isEmpty()) return
         val language = _uiState.value.preferredLanguage
+        val sessionId = _uiState.value.activeCoachSessionId
         viewModelScope.launch {
             _uiState.update { it.copy(coachImageGenState = VisualPhotoState.Loading) }
             try {
@@ -455,11 +607,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     "Here is a visual diagram for: $clean"
                 }
-                val targetId = repository.addCoachMessage("model", label)
+                val targetId = repository.addCoachMessage("model", label, sessionId = sessionId)
                 if (targetId > 0L) {
                     FirestoreAppDataSync.upsertCoachMessage(
                         getApplication(),
-                        com.example.data.local.CoachMessageEntity(id = targetId, role = "model", content = label)
+                        com.example.data.local.CoachMessageEntity(
+                            id = targetId,
+                            role = "model",
+                            content = label,
+                            sessionId = sessionId
+                        )
                     )
                 }
                 _uiState.update { current ->
@@ -606,7 +763,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         subjectHint: String,
         goalNote: String,
         totalWeeks: Int,
-        dailyStudyMinutes: Int
+        dailyStudyMinutes: Int,
+        numberOfTerms: Int = _uiState.value.reminderSettings.numberOfTerms,
+        assignedTerm: String = "ALL",
+        teacherCoveredTopics: String = ""
     ) {
         val pdfs = _uiState.value.selectedPdfs
         if (pdfs.isEmpty()) {
@@ -627,6 +787,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         val isMerge = currentBooks.isNotEmpty()
         val isMultiPdf = pdfs.size > 1
         val safeDailyMinutes = dailyStudyMinutes.coerceIn(30, 600)
+        val safeTerms = numberOfTerms.coerceIn(1, 4)
+        val cleanAssignedTerm = assignedTerm.ifBlank { "ALL" }
+        val cleanCovered = teacherCoveredTopics.trim()
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -656,6 +819,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         goalNote = goalNote,
                         totalWeeks = totalWeeks,
                         dailyStudyMinutes = safeDailyMinutes,
+                        numberOfTerms = safeTerms,
+                        assignedTerm = cleanAssignedTerm,
+                        teacherCoveredTopics = cleanCovered,
                         language = _uiState.value.preferredLanguage,
                         existingMeta = existingMeta,
                         existingBooks = currentBooks,
@@ -675,10 +841,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                // Keep user's daily study budget synced with their PDF sheet choice
-                if (_uiState.value.reminderSettings.maxDailyStudyMinutes != safeDailyMinutes) {
-                    val updatedSettings = _uiState.value.reminderSettings.copy(
-                        maxDailyStudyMinutes = safeDailyMinutes
+                // Keep user's daily study budget & term count synced with their PDF sheet choice
+                val curSettings = _uiState.value.reminderSettings
+                val nextTerms = if (!isMerge) safeTerms else curSettings.numberOfTerms
+                if (curSettings.maxDailyStudyMinutes != safeDailyMinutes || curSettings.numberOfTerms != nextTerms) {
+                    val updatedSettings = curSettings.copy(
+                        maxDailyStudyMinutes = safeDailyMinutes,
+                        numberOfTerms = nextTerms
                     )
                     SchedulePreferences.saveReminderSettings(getApplication(), updatedSettings)
                     _uiState.update { it.copy(reminderSettings = updatedSettings) }
@@ -733,7 +902,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     summary = generated.bookSummary,
                     chapterCount = generated.chapterCount,
                     accentKey = generated.accentKey,
-                    localFilePath = savedLocalPath
+                    localFilePath = savedLocalPath,
+                    assignedTerm = cleanAssignedTerm,
+                    teacherCoveredTopics = cleanCovered
                 )
 
                 val savedBookId = repository.saveGeneratedPlan(
@@ -788,6 +959,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTask(task: StudyTaskEntity) {
+        if (!task.isCompleted && !task.examPassed) {
+            _uiState.update {
+                it.copy(
+                    statusBanner = "Pass the 15-question exam (70%+) to finish \"${task.title}\"!"
+                )
+            }
+            startMandatoryExamForTask(task)
+            return
+        }
         val updated = task.copy(isCompleted = !task.isCompleted)
         viewModelScope.launch {
             repository.toggleTask(task.id, updated.isCompleted)
@@ -1025,12 +1205,17 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startExamForSelectedTask() {
         val task = _uiState.value.selectedTask ?: return
+        startMandatoryExamForTask(task)
+    }
+
+    private fun startMandatoryExamForTask(task: StudyTaskEntity) {
         val language = _uiState.value.preferredLanguage
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     examSheetState = ExamSheetState.Loading(
-                        if (language == StudyLanguage.ARABIC) "جاري إعداد امتحان تفاعلي..." else "Building interactive exam..."
+                        if (language == StudyLanguage.ARABIC) "جاري إعداد امتحان صعب (15 سؤال: 10 اختياري + 5 مقالي)..."
+                        else "Building 15-question exam (10 MCQ + 5 Essay)..."
                     )
                 )
             }
@@ -1121,6 +1306,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val grades = runWithAppCheckRetry {
                     mediaExamAi.gradeEssayAnswers(examSnapshot, examSnapshot.userEssayAnswers)
                 }
+                val gradedExam = examSnapshot.copy(isGrading = false, essayGrades = grades)
                 _uiState.update { current ->
                     val latest = current.examSheetState as? ExamSheetState.Active ?: return@update current
                     current.copy(
@@ -1128,6 +1314,35 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                             latest.exam.copy(isGrading = false, essayGrades = grades)
                         )
                     )
+                }
+                val gatedId = gradedExam.gatedTaskId
+                if (gatedId != null) {
+                    val pct = (gradedExam.scorePercent * 100f).toInt().coerceIn(0, 100)
+                    val passed = gradedExam.isPassed
+                    val existingTask = repository.getTasksSnapshot().firstOrNull { it.id == gatedId }
+                    if (existingTask != null) {
+                        val updatedTask = existingTask.copy(
+                            isCompleted = if (passed) true else existingTask.isCompleted,
+                            examPassed = existingTask.examPassed || passed,
+                            lastExamScorePercent = maxOf(existingTask.lastExamScorePercent, pct)
+                        )
+                        repository.updateTaskExamResult(
+                            taskId = gatedId,
+                            completed = updatedTask.isCompleted,
+                            examPassed = updatedTask.examPassed,
+                            scorePercent = updatedTask.lastExamScorePercent
+                        )
+                        FirestoreAppDataSync.upsertTask(getApplication(), updatedTask)
+                        _uiState.update {
+                            it.copy(
+                                statusBanner = if (passed) {
+                                    "Passed with $pct%! \"${existingTask.title}\" is now completed."
+                                } else {
+                                    "Scored $pct% — need ${gradedExam.passThresholdPercent}% to complete this task. Review & retake!"
+                                }
+                            )
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1178,30 +1393,48 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val pendingImage = currentSnapshot.coachPendingImage
+        val pendingPdf = currentSnapshot.coachPendingPdf
+        val sessionId = currentSnapshot.activeCoachSessionId.ifBlank { "default" }
         val clean = prompt.trim()
-        if (clean.isEmpty() && pendingImage == null) return
-        val displayPrompt = if (pendingImage != null) {
-            if (clean.isNotEmpty()) "📷 $clean" else "📷 Explain this photo"
-        } else {
-            clean
+        if (clean.isEmpty() && pendingImage == null && pendingPdf == null) return
+        val displayPrompt = buildString {
+            if (pendingPdf != null) append("📄 ${pendingPdf.fileName}\n")
+            if (pendingImage != null) append("📷 ")
+            when {
+                clean.isNotEmpty() -> append(clean)
+                pendingImage != null -> append("Explain this photo")
+                pendingPdf != null -> append("Summarize and explain this PDF")
+            }
         }
         val useSearch = currentSnapshot.coachWebSearchEnabled
         val canEditPlan = currentSnapshot.coachCanEditPlan
-        val priorHistory = currentSnapshot.coachMessages.toList()
+        val priorHistory = currentSnapshot.coachMessages.filter { it.sessionId == sessionId }
         _uiState.update {
             it.copy(
                 coachPendingImage = null,
+                coachPendingPdf = null,
                 coachImageGenState = VisualPhotoState.Idle,
                 coachReplyState = CoachReplyState.Loading
             )
         }
 
         viewModelScope.launch {
-            val userMsgId = repository.addCoachMessage("user", displayPrompt)
+            val userMsgId = repository.addCoachMessage(
+                role = "user",
+                content = displayPrompt,
+                sessionId = sessionId,
+                attachmentName = pendingPdf?.fileName
+            )
             if (userMsgId > 0L) {
                 FirestoreAppDataSync.upsertCoachMessage(
                     getApplication(),
-                    com.example.data.local.CoachMessageEntity(id = userMsgId, role = "user", content = displayPrompt)
+                    com.example.data.local.CoachMessageEntity(
+                        id = userMsgId,
+                        role = "user",
+                        content = displayPrompt,
+                        sessionId = sessionId,
+                        attachmentName = pendingPdf?.fileName
+                    )
                 )
             }
             try {
@@ -1214,7 +1447,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 )
 
                 // Check if the user is asking AI Coach to edit their study plan (when permitted)
-                if (canEditPlan && pendingImage == null && CoachPlanEditor.looksLikePlanEditIntent(clean, priorHistory)) {
+                if (canEditPlan && pendingImage == null && pendingPdf == null &&
+                    CoachPlanEditor.looksLikePlanEditIntent(clean, priorHistory)
+                ) {
                     val currentMeta = repository.getPlanMetaSnapshot()
                     val currentBooks = repository.getBooksSnapshot()
                     val currentTasks = repository.getTasksSnapshot()
@@ -1243,11 +1478,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             "I couldn't apply that edit right now (${formatAiErrorMessage(err)}). Nothing in your plan was changed — please try again with the exact task title and week number."
                         }
-                        val errMsgId = repository.addCoachMessage("model", honestFail)
+                        val errMsgId = repository.addCoachMessage("model", honestFail, sessionId = sessionId)
                         if (errMsgId > 0L) {
                             FirestoreAppDataSync.upsertCoachMessage(
                                 getApplication(),
-                                com.example.data.local.CoachMessageEntity(id = errMsgId, role = "model", content = honestFail)
+                                com.example.data.local.CoachMessageEntity(
+                                    id = errMsgId,
+                                    role = "model",
+                                    content = honestFail,
+                                    sessionId = sessionId
+                                )
                             )
                         }
                         _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
@@ -1300,7 +1540,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                     "Done! I updated your study plan (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
                                 }
                                 val diffJson = plan.diff.takeIf { it.entries.isNotEmpty() }?.toJson()
-                                val msgId = repository.addCoachMessage("model", confirmation, planDiffJson = diffJson)
+                                val msgId = repository.addCoachMessage(
+                                    role = "model",
+                                    content = confirmation,
+                                    planDiffJson = diffJson,
+                                    sessionId = sessionId
+                                )
                                 if (msgId > 0L) {
                                     FirestoreAppDataSync.upsertCoachMessage(
                                         getApplication(),
@@ -1308,7 +1553,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                             id = msgId,
                                             role = "model",
                                             content = confirmation,
-                                            planDiffJson = diffJson
+                                            planDiffJson = diffJson,
+                                            sessionId = sessionId
                                         )
                                     )
                                 }
@@ -1341,11 +1587,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                         "No changes were applied to your plan — I couldn't match a specific task or the value was already the same. Please tell me the exact task title and week number."
                                     }
                                 }
-                                val replyId = repository.addCoachMessage("model", noMatchMsg)
+                                val replyId = repository.addCoachMessage("model", noMatchMsg, sessionId = sessionId)
                                 if (replyId > 0L) {
                                     FirestoreAppDataSync.upsertCoachMessage(
                                         getApplication(),
-                                        com.example.data.local.CoachMessageEntity(id = replyId, role = "model", content = noMatchMsg)
+                                        com.example.data.local.CoachMessageEntity(
+                                            id = replyId,
+                                            role = "model",
+                                            content = noMatchMsg,
+                                            sessionId = sessionId
+                                        )
                                     )
                                 }
                                 _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
@@ -1353,11 +1604,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         if (decision.replyMessage.isNotBlank()) {
-                            val replyId = repository.addCoachMessage("model", decision.replyMessage)
+                            val replyId = repository.addCoachMessage("model", decision.replyMessage, sessionId = sessionId)
                             if (replyId > 0L) {
                                 FirestoreAppDataSync.upsertCoachMessage(
                                     getApplication(),
-                                    com.example.data.local.CoachMessageEntity(id = replyId, role = "model", content = decision.replyMessage)
+                                    com.example.data.local.CoachMessageEntity(
+                                        id = replyId,
+                                        role = "model",
+                                        content = decision.replyMessage,
+                                        sessionId = sessionId
+                                    )
                                 )
                             }
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
@@ -1370,6 +1626,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     aiService.chatCoachWithExtras(
                         userMessage = clean,
                         attachedImage = pendingImage,
+                        attachedPdf = pendingPdf,
                         useGoogleSearch = useSearch,
                         language = state.preferredLanguage,
                         books = state.books,
@@ -1384,26 +1641,43 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (result.text.isNotBlank()) {
-                    val msgId = repository.addCoachMessage("model", result.text)
+                    val imageUrlsJson = CoachImageHelper.toJson(result.imageUrls)
+                    val msgId = repository.addCoachMessage(
+                        role = "model",
+                        content = result.text,
+                        sessionId = sessionId,
+                        imageUrlsJson = imageUrlsJson
+                    )
                     if (msgId > 0L) {
                         FirestoreAppDataSync.upsertCoachMessage(
                             getApplication(),
-                            com.example.data.local.CoachMessageEntity(id = msgId, role = "model", content = result.text)
+                            com.example.data.local.CoachMessageEntity(
+                                id = msgId,
+                                role = "model",
+                                content = result.text,
+                                sessionId = sessionId,
+                                imageUrlsJson = imageUrlsJson
+                            )
                         )
                     }
                     _uiState.update { current ->
                         var nextSources = current.coachSourcesByMessage
                         var nextNotes = current.coachNotesByMessage
+                        var nextWebImages = current.coachWebImagesByMessage
                         if (msgId > 0L && result.sources.isNotEmpty()) {
                             nextSources = nextSources + (msgId to result.sources)
                         }
                         if (msgId > 0L && !result.note.isNullOrBlank()) {
                             nextNotes = nextNotes + (msgId to result.note)
                         }
+                        if (msgId > 0L && result.imageUrls.isNotEmpty()) {
+                            nextWebImages = nextWebImages + (msgId to result.imageUrls)
+                        }
                         current.copy(
                             coachReplyState = CoachReplyState.Idle,
                             coachSourcesByMessage = nextSources,
-                            coachNotesByMessage = nextNotes
+                            coachNotesByMessage = nextNotes,
+                            coachWebImagesByMessage = nextWebImages
                         )
                     }
                 } else {
@@ -1430,9 +1704,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCoachHistory() {
+        val sessionId = _uiState.value.activeCoachSessionId.ifBlank { "default" }
         viewModelScope.launch {
-            repository.clearCoachMessages()
-            FirestoreAppDataSync.clearCoachMessages(getApplication())
+            repository.clearCoachSession(sessionId)
+            FirestoreAppDataSync.deleteCoachSessionMessages(getApplication(), sessionId)
         }
     }
 

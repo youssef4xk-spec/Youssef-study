@@ -201,7 +201,7 @@ class CoachPlanEditor {
                         "title" to Schema.string(description = "Task title for ADD_TASK, target title hint or new title for UPDATE_TASK"),
                         "chapterName" to Schema.string(description = "Chapter or unit name"),
                         "description" to Schema.string(description = "Concrete session description"),
-                        "term" to Schema.string(description = "One of TERM_1, TERM_2, TERM_3, REVIEW, or empty if unchanged"),
+                        "term" to Schema.string(description = "One of TERM_1, TERM_2, TERM_3, TERM_4, REVIEW, or empty if unchanged"),
                         "weekNumber" to Schema.integer(description = "Target week number 1..totalWeeks (0 if unchanged)"),
                         "estimatedMinutes" to Schema.integer(description = "Duration in minutes 15..240 (0 if unchanged)"),
                         "taskType" to Schema.string(description = "One of LEARN, PRACTICE, REVIEW, MILESTONE, or empty if unchanged"),
@@ -366,7 +366,7 @@ class CoachPlanEditor {
     }
 
     companion object {
-        private val VALID_TERMS = setOf("TERM_1", "TERM_2", "TERM_3", "REVIEW")
+        private val VALID_TERMS = setOf("TERM_1", "TERM_2", "TERM_3", "TERM_4", "REVIEW")
         private val VALID_TYPES = setOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE")
         private val VALID_PRIORITIES = setOf("CORE", "HIGH", "REVIEW")
 

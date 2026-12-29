@@ -1,8 +1,11 @@
 package com.example.ui.sheets
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,7 +33,9 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,6 +66,7 @@ import com.example.data.local.DailyScheduleEngine
 import com.example.data.local.ReminderSettings
 import com.example.data.local.TeacherLesson
 import com.example.data.local.defaultTodayStartMillis
+import com.example.reminders.StudyReminderScheduler
 import com.example.ui.TeacherParseState
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassButton
@@ -89,6 +95,9 @@ fun TeacherScheduleSheet(
     onParseScheduleText: (String) -> Unit,
     onUpdateSettings: (ReminderSettings) -> Unit,
     onTestNotification: () -> Unit,
+    onTestMissedTaskAlert: () -> Unit = {},
+    onTestFlashcardNotification: () -> Unit = {},
+    onOpenFlashcards: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -113,6 +122,7 @@ fun TeacherScheduleSheet(
             }
         )
     }
+    var canExactAlarms by remember { mutableStateOf(StudyReminderScheduler.canScheduleExactAlarms(context)) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -271,6 +281,42 @@ fun TeacherScheduleSheet(
                         }
                     }
 
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canExactAlarms) {
+                        LiquidGlassCard(cornerRadius = 16.dp, accentTint = CoralRose, modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = CoralRose, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Enable Exact Alarms so wake-up, sleep, and lesson alerts ring on the exact second.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IceWhite
+                                    )
+                                }
+                                LiquidGlassSecondaryButton(
+                                    text = "Enable Exact Alarms",
+                                    icon = Icons.Rounded.Alarm,
+                                    onClick = {
+                                        runCatching {
+                                            val exactIntent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                                data = Uri.parse("package:${context.packageName}")
+                                            }
+                                            context.startActivity(exactIntent)
+                                        }
+                                        canExactAlarms = StudyReminderScheduler.canScheduleExactAlarms(context)
+                                    },
+                                    testTag = "request_exact_alarm_button",
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         LiquidGlassSecondaryButton(
                             text = if (reminderSettings.alarmStyle) "Test Alarm" else "Test Alert",
@@ -294,6 +340,101 @@ fun TeacherScheduleSheet(
                             testTag = "reset_plan_start_today_button",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // Missed Tasks & Daily Flashcards Card
+            LiquidGlassCard(cornerRadius = 22.dp, accentTint = PeriwinkleIris, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Style, contentDescription = null, tint = PeriwinkleIris, modifier = Modifier.size(18.dp))
+                        Text("Missed Tasks & Daily Flashcards", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                    }
+
+                    ToggleSettingRow(
+                        title = "Missed / Forgotten Task Alert",
+                        subtitle = "Checks daily at ${DailyScheduleEngine.formatTime12h(reminderSettings.missedTaskHour, reminderSettings.missedTaskMinute)} for unfinished tasks",
+                        checked = reminderSettings.missedTaskReminderEnabled,
+                        onCheckedChange = { onUpdateSettings(reminderSettings.copy(missedTaskReminderEnabled = it)) }
+                    )
+
+                    if (reminderSettings.missedTaskReminderEnabled) {
+                        CompactTimeStepperRow(
+                            label = "Check Time",
+                            hour = reminderSettings.missedTaskHour,
+                            minute = reminderSettings.missedTaskMinute,
+                            accent = CoralRose,
+                            onTimeChange = { h, m ->
+                                onUpdateSettings(reminderSettings.copy(missedTaskHour = h, missedTaskMinute = m))
+                            }
+                        )
+                    }
+
+                    ToggleSettingRow(
+                        title = "Daily Flashcard Notification",
+                        subtitle = "Sends a lesson Q&A card daily at ${DailyScheduleEngine.formatTime12h(reminderSettings.flashcardHour, reminderSettings.flashcardMinute)}",
+                        checked = reminderSettings.flashcardReminderEnabled,
+                        onCheckedChange = { onUpdateSettings(reminderSettings.copy(flashcardReminderEnabled = it)) }
+                    )
+
+                    if (reminderSettings.flashcardReminderEnabled) {
+                        CompactTimeStepperRow(
+                            label = "Card Time",
+                            hour = reminderSettings.flashcardHour,
+                            minute = reminderSettings.flashcardMinute,
+                            accent = PeriwinkleIris,
+                            onTimeChange = { h, m ->
+                                onUpdateSettings(reminderSettings.copy(flashcardHour = h, flashcardMinute = m))
+                            }
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LiquidGlassSecondaryButton(
+                            text = "Test Missed",
+                            icon = Icons.Rounded.NotificationsActive,
+                            onClick = onTestMissedTaskAlert,
+                            testTag = "test_missed_task_alert_button",
+                            modifier = Modifier.weight(1f)
+                        )
+                        LiquidGlassSecondaryButton(
+                            text = "Test Card",
+                            icon = Icons.Rounded.Style,
+                            onClick = onTestFlashcardNotification,
+                            testTag = "test_flashcard_notif_button",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    LiquidGlassButton(
+                        text = "Open Daily Flashcards Deck",
+                        icon = Icons.Rounded.Style,
+                        onClick = onOpenFlashcards,
+                        testTag = "open_flashcards_from_sheet_button",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Number of Terms selector
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Terms in Your Study Year",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MistSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 3, 4).forEach { count ->
+                                LiquidGlassChip(
+                                    label = "$count ${if (count == 1) "Term" else "Terms"}",
+                                    selected = reminderSettings.numberOfTerms.coerceIn(1, 4) == count,
+                                    accent = AuroraMint,
+                                    onClick = { onUpdateSettings(reminderSettings.copy(numberOfTerms = count)) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -555,6 +696,40 @@ private fun ToggleSettingRow(
                 uncheckedTrackColor = Color.White.copy(alpha = 0.12f)
             )
         )
+    }
+}
+
+@Composable
+private fun CompactTimeStepperRow(
+    label: String,
+    hour: Int,
+    minute: Int,
+    accent: Color,
+    onTimeChange: (Int, Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MistSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            IconButton(onClick = { onTimeChange((hour + 23) % 24, minute) }) {
+                Icon(Icons.Rounded.Remove, contentDescription = "Previous hour", tint = accent)
+            }
+            GlassBadge(
+                text = DailyScheduleEngine.formatTime12h(hour, minute),
+                accent = accent
+            )
+            IconButton(onClick = { onTimeChange((hour + 1) % 24, minute) }) {
+                Icon(Icons.Rounded.Add, contentDescription = "Next hour", tint = accent)
+            }
+            LiquidGlassChip(
+                label = if (minute == 0) ":00" else ":30",
+                selected = false,
+                onClick = { onTimeChange(hour, if (minute == 0) 30 else 0) }
+            )
+        }
     }
 }
 

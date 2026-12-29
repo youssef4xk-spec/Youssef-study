@@ -117,6 +117,22 @@ function validCoachMessage(uid, overrides = {}) {
   };
 }
 
+function validFlashcard(uid, overrides = {}) {
+  return {
+    userId: uid,
+    localId: 1,
+    bookId: 1,
+    subject: "Physics",
+    chapterName: "Forces",
+    frontQuestion: "What is Newton's Second Law?",
+    backAnswer: "F = m * a.",
+    createdAtMs: Date.now() - 1000,
+    lastShownAtMs: 0,
+    updatedAt: new Date(Date.now() - 500),
+    ...overrides,
+  };
+}
+
 before(async () => {
   const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
@@ -261,6 +277,13 @@ test("Invalid backup payloads and shadow fields are rejected", async () => {
         sleepHour: 23,
         sleepMinute: 0,
         studyYearEndDateMillis: Date.now() + 10000000,
+        numberOfTerms: 4,
+        missedTaskReminderEnabled: true,
+        missedTaskHour: 21,
+        missedTaskMinute: 0,
+        flashcardReminderEnabled: true,
+        flashcardHour: 19,
+        flashcardMinute: 30,
         gender: "male",
         age: 17,
         onboardingCompleted: true,
@@ -274,11 +297,60 @@ test("Invalid backup payloads and shadow fields are rejected", async () => {
       validSettings(ALICE_UID, { studiedSecondsToday: 90000 })
     )
   );
-  await assertSucceeds(
-    root.collection("coachMessages").doc("6").set(
-      validCoachMessage(ALICE_UID, { planDiffJson: '{"summary":"1 change","entries":[]}' })
+  await assertFails(
+    root.collection("appData").doc("settings").set(
+      validSettings(ALICE_UID, { numberOfTerms: 5 })
     )
   );
+  await assertFails(
+    root.collection("appData").doc("settings").set(
+      validSettings(ALICE_UID, { missedTaskHour: 24 })
+    )
+  );
+  await assertSucceeds(
+    root.collection("books").doc("2").set(
+      validBook(ALICE_UID, {
+        localId: 2,
+        assignedTerm: "TERM_1",
+        teacherCoveredTopics: "Chapters 1 and 2",
+      })
+    )
+  );
+  await assertFails(
+    root.collection("books").doc("3").set(
+      validBook(ALICE_UID, { localId: 3, assignedTerm: "TERM_9" })
+    )
+  );
+  await assertSucceeds(
+    root.collection("tasks").doc("11").set(
+      validTask(ALICE_UID, {
+        localId: 11,
+        term: "TERM_4",
+        examPassed: true,
+        lastExamScorePercent: 85,
+        teacherCovered: true,
+      })
+    )
+  );
+  await assertFails(
+    root.collection("tasks").doc("12").set(
+      validTask(ALICE_UID, { localId: 12, lastExamScorePercent: 120 })
+    )
+  );
+  await assertSucceeds(
+    root.collection("coachMessages").doc("6").set(
+      validCoachMessage(ALICE_UID, {
+        planDiffJson: '{"summary":"1 change","entries":[]}',
+        sessionId: "chat_abc123",
+        attachmentName: "chapter1.pdf",
+        imageUrlsJson: '["https://example.com/diagram.png"]',
+      })
+    )
+  );
+  await assertSucceeds(root.collection("flashcards").doc("1").set(validFlashcard(ALICE_UID)));
+  await assertSucceeds(root.collection("flashcards").get());
+  await assertSucceeds(root.collection("flashcards").doc("1").delete());
+  await assertFails(root.collection("flashcards").doc("2").set(validFlashcard(ALICE_UID, { extra: true })));
   await assertFails(root.collection("books").doc("1").set(validBook(ALICE_UID, { extraField: "bad" })));
   await assertFails(root.collection("tasks").doc("10").set(validTask(ALICE_UID, { term: "TERM_9" })));
   await assertFails(root.collection("coachMessages").doc("5").set(validCoachMessage(ALICE_UID, { role: "system" })));

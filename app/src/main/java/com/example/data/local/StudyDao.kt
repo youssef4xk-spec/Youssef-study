@@ -54,6 +54,9 @@ interface StudyDao {
     @Query("UPDATE study_tasks SET isCompleted = :completed WHERE id = :taskId")
     suspend fun updateTaskCompletion(taskId: Long, completed: Boolean)
 
+    @Query("UPDATE study_tasks SET isCompleted = :completed, examPassed = :examPassed, lastExamScorePercent = :scorePercent WHERE id = :taskId")
+    suspend fun updateTaskExamResult(taskId: Long, completed: Boolean, examPassed: Boolean, scorePercent: Int)
+
     @Query("UPDATE study_tasks SET aiExplanation = :explanation WHERE id = :taskId")
     suspend fun updateTaskExplanation(taskId: Long, explanation: String)
 
@@ -81,6 +84,27 @@ interface StudyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachMessages(messages: List<CoachMessageEntity>)
 
+    @Query("DELETE FROM coach_messages WHERE sessionId = :sessionId")
+    suspend fun clearCoachSession(sessionId: String)
+
     @Query("DELETE FROM coach_messages")
     suspend fun clearCoachMessages()
+
+    @Query("SELECT * FROM flashcards ORDER BY lastShownAtMs ASC, createdAtMs DESC")
+    fun observeFlashcards(): Flow<List<FlashcardEntity>>
+
+    @Query("SELECT * FROM flashcards ORDER BY lastShownAtMs ASC, createdAtMs ASC")
+    suspend fun getFlashcardsSnapshot(): List<FlashcardEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFlashcards(cards: List<FlashcardEntity>)
+
+    @Query("UPDATE flashcards SET lastShownAtMs = :shownAtMs WHERE id = :cardId")
+    suspend fun markFlashcardShown(cardId: Long, shownAtMs: Long)
+
+    @Query("DELETE FROM flashcards WHERE id = :cardId")
+    suspend fun deleteFlashcardById(cardId: Long)
+
+    @Query("DELETE FROM flashcards")
+    suspend fun clearFlashcards()
 }

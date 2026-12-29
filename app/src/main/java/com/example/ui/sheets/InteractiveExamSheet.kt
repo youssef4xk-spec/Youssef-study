@@ -110,7 +110,7 @@ fun InteractiveExamSheet(
                         color = IceWhite
                     )
                     Text(
-                        text = "Includes Multiple-Choice, True/False & Essay questions graded by AI",
+                        text = "15 difficult questions (10 MCQ + 5 Essay) • Graded by AI",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MistSecondary
                     )
@@ -189,10 +189,22 @@ private fun ExamContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
+                val answeredCount = exam.questions.count { q ->
+                    if (q.type == ExamQuestionType.ESSAY) {
+                        !exam.userEssayAnswers[q.id].isNullOrBlank()
+                    } else {
+                        exam.userAnswersMcq[q.id] != null
+                    }
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     GlassBadge(
-                        text = if (exam.isRtl) "امتحان تفاعلي • مقالي + اختياري" else "INTERACTIVE EXAM • ESSAY + MCQ",
-                        accent = PeriwinkleIris
+                        text = when {
+                            exam.gatedTaskId != null && exam.isRtl -> "شرط الإنجاز • نجاح ${exam.passThresholdPercent}%+"
+                            exam.gatedTaskId != null -> "PASS REQUIRED (${exam.passThresholdPercent}%) TO COMPLETE TASK"
+                            exam.isRtl -> "امتحان تفاعلي صعب • 10 اختياري + 5 مقالي"
+                            else -> "INTERACTIVE EXAM • 10 MCQ + 5 ESSAY"
+                        },
+                        accent = if (exam.gatedTaskId != null) AmberPearl else PeriwinkleIris
                     )
                     Text(
                         text = exam.title,
@@ -200,7 +212,7 @@ private fun ExamContent(
                         color = IceWhite
                     )
                     Text(
-                        text = "${exam.subject} • ${exam.questions.size} ${if (exam.isRtl) "أسئلة" else "Questions"} • ${exam.totalMaxPoints} ${if (exam.isRtl) "درجة" else "pts"}",
+                        text = "${exam.subject} • ${exam.questions.size} ${if (exam.isRtl) "أسئلة" else "Questions"} • ${exam.totalMaxPoints} ${if (exam.isRtl) "درجة" else "pts"} • $answeredCount/${exam.questions.size} ${if (exam.isRtl) "تمت الإجابة" else "answered"}",
                         style = MaterialTheme.typography.labelMedium,
                         color = GlacierCyan
                     )
@@ -257,6 +269,18 @@ private fun ExamContent(
                                     text = exam.gradingError,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = CoralRose
+                                )
+                            } else if (exam.gatedTaskId != null && exam.isPassed) {
+                                Text(
+                                    text = if (exam.isRtl) "ناجح ✓ — تم إنهاء المهمة بنجاح! راجع التوضيحات بالأسفل." else "PASSED ✓ — Task Completed! Review explanations and model answers below.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = AuroraMint
+                                )
+                            } else if (exam.gatedTaskId != null) {
+                                Text(
+                                    text = if (exam.isRtl) "حصلت على $pct% — تحتاج ${exam.passThresholdPercent}% على الأقل لإنهاء هذه المهمة. راجع التصحيح وأعد المحاولة." else "Score $pct% — need ${exam.passThresholdPercent}% to finish this task. Review feedback & retake.",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = AmberPearl
                                 )
                             } else {
                                 Text(

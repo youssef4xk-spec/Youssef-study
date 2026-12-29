@@ -35,8 +35,70 @@ data class ReminderSettings(
     val sleepAlarmEnabled: Boolean = true,
     val sleepHour: Int = 23,
     val sleepMinute: Int = 0,
-    val studyYearEndDateMillis: Long = defaultStudyYearEndMillis()
+    val studyYearEndDateMillis: Long = defaultStudyYearEndMillis(),
+    val numberOfTerms: Int = 3,
+    val missedTaskReminderEnabled: Boolean = true,
+    val missedTaskHour: Int = 21,
+    val missedTaskMinute: Int = 0,
+    val flashcardReminderEnabled: Boolean = true,
+    val flashcardHour: Int = 19,
+    val flashcardMinute: Int = 0
 )
+
+fun termKeysForCount(numberOfTerms: Int): List<String> {
+    val count = numberOfTerms.coerceIn(1, 4)
+    return (1..count).map { "TERM_$it" }
+}
+
+fun termLabelForKey(key: String): String = when (key.uppercase(Locale.ROOT)) {
+    "TERM_1" -> "Term 1"
+    "TERM_2" -> "Term 2"
+    "TERM_3" -> "Term 3"
+    "TERM_4" -> "Term 4"
+    "REVIEW" -> "Review"
+    "ALL" -> "Full Year"
+    else -> key.replace("_", " ")
+}
+
+/**
+ * Splits totalWeeks deterministically across Term 1..N plus a final REVIEW block.
+ * Always starts Term 1 at Week 1.
+ */
+fun termWeekRanges(totalWeeks: Int, numberOfTerms: Int): List<Triple<String, Int, Int>> {
+    val safeWeeks = totalWeeks.coerceIn(4, 104)
+    val count = numberOfTerms.coerceIn(1, 4)
+    val reviewWeeks = when {
+        safeWeeks >= 24 -> (safeWeeks * 0.12f).toInt().coerceAtLeast(2)
+        safeWeeks >= 10 -> 2
+        else -> 1
+    }
+    val studyWeeks = (safeWeeks - reviewWeeks).coerceAtLeast(count)
+    val base = studyWeeks / count
+    val rem = studyWeeks % count
+    val ranges = mutableListOf<Triple<String, Int, Int>>()
+    var cursor = 1
+    for (i in 1..count) {
+        val len = base + if (i <= rem) 1 else 0
+        val end = (cursor + len - 1).coerceAtMost(safeWeeks)
+        ranges.add(Triple("TERM_$i", cursor, end))
+        cursor = end + 1
+    }
+    if (cursor <= safeWeeks) {
+        ranges.add(Triple("REVIEW", cursor, safeWeeks))
+    }
+    return ranges
+}
+
+fun weekRangeForTerm(termKey: String, totalWeeks: Int, numberOfTerms: Int): Pair<Int, Int> {
+    val ranges = termWeekRanges(totalWeeks, numberOfTerms)
+    val match = ranges.firstOrNull { it.first == termKey.uppercase(Locale.ROOT) }
+    return if (match != null) match.second to match.third else 1 to totalWeeks.coerceIn(4, 104)
+}
+
+fun inferTermForWeek(week: Int, totalWeeks: Int, numberOfTerms: Int = 3): String {
+    val ranges = termWeekRanges(totalWeeks, numberOfTerms)
+    return ranges.firstOrNull { week in it.second..it.third }?.first ?: ranges.last().first
+}
 
 data class StudentRoutineProfile(
     val gender: String = "", // "", "male", "female", "other"
@@ -143,6 +205,13 @@ object SchedulePreferences {
     private const val KEY_SETTINGS_INITIALIZED = "settings_initialized_locally"
     private const val KEY_STUDIED_DATE_KEY = "studied_seconds_date_key"
     private const val KEY_STUDIED_SECONDS = "studied_seconds_today"
+    private const val KEY_NUMBER_OF_TERMS = "study_number_of_terms"
+    private const val KEY_MISSED_TASK_ENABLED = "missed_task_reminder_enabled"
+    private const val KEY_MISSED_TASK_HOUR = "missed_task_reminder_hour"
+    private const val KEY_MISSED_TASK_MINUTE = "missed_task_reminder_minute"
+    private const val KEY_FLASHCARD_ENABLED = "flashcard_reminder_enabled"
+    private const val KEY_FLASHCARD_HOUR = "flashcard_reminder_hour"
+    private const val KEY_FLASHCARD_MINUTE = "flashcard_reminder_minute"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -238,7 +307,7 @@ object SchedulePreferences {
         val wakeStr = DailyScheduleEngine.formatTime12h(settings.wakeUpHour, settings.wakeUpMinute)
         val sleepStr = DailyScheduleEngine.formatTime12h(settings.sleepHour, settings.sleepMinute)
         val endStr = formatShortDate(settings.studyYearEndDateMillis)
-        return "Gender: $genderStr | Age: ${profile.age} | Daily study goal: $dailyStr (${settings.maxDailyStudyMinutes} min/day) | Wake-up: $wakeStr | Sleep: $sleepStr | Studying year ends: $endStr (~$weeksLeft weeks left)"
+        return "Gender: $genderStr | Age: ${profile.age} | Daily study goal: $dailyStr (${settings.maxDailyStudyMinutes} min/day) | Terms: ${settings.numberOfTerms.coerceIn(1, 4)} | Wake-up: $wakeStr | Sleep: $sleepStr | Studying year ends: $endStr (~$weeksLeft weeks left)"
     }
 
     fun loadTeacherLessons(context: Context): List<TeacherLesson> {
@@ -323,7 +392,14 @@ object SchedulePreferences {
             sleepAlarmEnabled = p.getBoolean(KEY_SLEEP_ENABLED, true),
             sleepHour = p.getInt(KEY_SLEEP_HOUR, 23).coerceIn(0, 23),
             sleepMinute = p.getInt(KEY_SLEEP_MINUTE, 0).coerceIn(0, 59),
-            studyYearEndDateMillis = endMillis
+            studyYearEndDateMillis = endMillis,
+            numberOfTerms = p.getInt(KEY_NUMBER_OF_TERMS, 3).coerceIn(1, 4),
+            missedTaskReminderEnabled = p.getBoolean(KEY_MISSED_TASK_ENABLED, true),
+            missedTaskHour = p.getInt(KEY_MISSED_TASK_HOUR, 21).coerceIn(0, 23),
+            missedTaskMinute = p.getInt(KEY_MISSED_TASK_MINUTE, 0).coerceIn(0, 59),
+            flashcardReminderEnabled = p.getBoolean(KEY_FLASHCARD_ENABLED, true),
+            flashcardHour = p.getInt(KEY_FLASHCARD_HOUR, 19).coerceIn(0, 23),
+            flashcardMinute = p.getInt(KEY_FLASHCARD_MINUTE, 0).coerceIn(0, 59)
         )
     }
 
@@ -343,6 +419,13 @@ object SchedulePreferences {
             .putInt(KEY_SLEEP_HOUR, settings.sleepHour.coerceIn(0, 23))
             .putInt(KEY_SLEEP_MINUTE, settings.sleepMinute.coerceIn(0, 59))
             .putLong(KEY_STUDY_YEAR_END_MILLIS, settings.studyYearEndDateMillis)
+            .putInt(KEY_NUMBER_OF_TERMS, settings.numberOfTerms.coerceIn(1, 4))
+            .putBoolean(KEY_MISSED_TASK_ENABLED, settings.missedTaskReminderEnabled)
+            .putInt(KEY_MISSED_TASK_HOUR, settings.missedTaskHour.coerceIn(0, 23))
+            .putInt(KEY_MISSED_TASK_MINUTE, settings.missedTaskMinute.coerceIn(0, 59))
+            .putBoolean(KEY_FLASHCARD_ENABLED, settings.flashcardReminderEnabled)
+            .putInt(KEY_FLASHCARD_HOUR, settings.flashcardHour.coerceIn(0, 23))
+            .putInt(KEY_FLASHCARD_MINUTE, settings.flashcardMinute.coerceIn(0, 59))
             .putBoolean(KEY_SETTINGS_INITIALIZED, true)
             .apply()
     }

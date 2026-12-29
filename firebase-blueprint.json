@@ -56,6 +56,13 @@
         "sleepHour": { "type": "integer" },
         "sleepMinute": { "type": "integer" },
         "studyYearEndDateMillis": { "type": "integer" },
+        "numberOfTerms": { "type": "integer" },
+        "missedTaskReminderEnabled": { "type": "boolean" },
+        "missedTaskHour": { "type": "integer" },
+        "missedTaskMinute": { "type": "integer" },
+        "flashcardReminderEnabled": { "type": "boolean" },
+        "flashcardHour": { "type": "integer" },
+        "flashcardMinute": { "type": "integer" },
         "gender": { "type": "string", "enum": ["", "male", "female", "other"] },
         "age": { "type": "integer" },
         "onboardingCompleted": { "type": "boolean" },
@@ -92,6 +99,8 @@
         "chapterCount": { "type": "integer" },
         "accentKey": { "type": "string" },
         "addedAtMs": { "type": "integer" },
+        "assignedTerm": { "type": "string", "enum": ["ALL", "TERM_1", "TERM_2", "TERM_3", "TERM_4"] },
+        "teacherCoveredTopics": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "localId", "title", "subject", "fileName", "fileSizeBytes", "pageCount", "summary", "chapterCount", "accentKey", "addedAtMs", "updatedAt"]
@@ -110,13 +119,16 @@
         "title": { "type": "string" },
         "chapterName": { "type": "string" },
         "description": { "type": "string" },
-        "term": { "type": "string", "enum": ["TERM_1", "TERM_2", "TERM_3", "REVIEW"] },
+        "term": { "type": "string", "enum": ["TERM_1", "TERM_2", "TERM_3", "TERM_4", "REVIEW"] },
         "weekNumber": { "type": "integer" },
         "estimatedMinutes": { "type": "integer" },
         "taskType": { "type": "string", "enum": ["LEARN", "PRACTICE", "REVIEW", "MILESTONE"] },
         "priority": { "type": "string", "enum": ["CORE", "HIGH", "REVIEW"] },
         "isCompleted": { "type": "boolean" },
         "aiExplanation": { "type": "string" },
+        "examPassed": { "type": "boolean" },
+        "lastExamScorePercent": { "type": "integer" },
+        "teacherCovered": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "localId", "bookId", "bookTitle", "subject", "accentKey", "title", "chapterName", "description", "term", "weekNumber", "estimatedMinutes", "taskType", "priority", "isCompleted", "updatedAt"]
@@ -132,9 +144,30 @@
         "content": { "type": "string" },
         "timestampMs": { "type": "integer" },
         "planDiffJson": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "imageUrlsJson": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "localId", "role", "content", "timestampMs", "updatedAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "Daily lesson flashcard for active recall notifications and flip deck.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "bookId": { "type": "integer" },
+        "subject": { "type": "string" },
+        "chapterName": { "type": "string" },
+        "frontQuestion": { "type": "string" },
+        "backAnswer": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "lastShownAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "bookId", "subject", "chapterName", "frontQuestion", "backAnswer", "createdAtMs", "lastShownAtMs", "updatedAt"]
     }
   },
   "firestore": {
@@ -165,6 +198,10 @@
     "/users/{userId}/coachMessages/{messageId}": {
       "schema": { "$ref": "#/entities/CoachMessage" },
       "description": "Per-user AI Coach conversation history."
+    },
+    "/users/{userId}/flashcards/{cardId}": {
+      "schema": { "$ref": "#/entities/Flashcard" },
+      "description": "Per-user daily study flashcards deck."
     }
   }
 }
