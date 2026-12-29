@@ -267,6 +267,84 @@ class LocalAccountStore(private val context: Context) {
         return AuthResult.Success(updated)
     }
 
+    fun applyCloudProfile(
+        accountId: String,
+        displayName: String?,
+        gradeOrGoal: String?,
+        bio: String?
+    ): LocalAccount? {
+        val records = loadRecords().toMutableList()
+        val index = records.indexOfFirst { it.account.id == accountId }
+        if (index < 0) return null
+        val cur = records[index].account
+        val updated = cur.copy(
+            username = displayName?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_USERNAME_LENGTH) ?: cur.username,
+            gradeOrGoal = gradeOrGoal?.trim()?.take(MAX_GOAL_LENGTH) ?: cur.gradeOrGoal,
+            bio = bio?.trim()?.take(MAX_BIO_LENGTH) ?: cur.bio
+        )
+        if (updated == cur) return cur
+        records[index] = records[index].copy(account = updated)
+        saveRecords(records)
+        return updated
+    }
+
+    suspend fun encodeAvatarForCloud(avatarPath: String?): String? = withContext(Dispatchers.IO) {
+        if (avatarPath.isNullOrBlank()) return@withContext null
+        runCatching {
+            val f = File(avatarPath)
+            if (!f.exists()) return@withContext null
+            val raw = BitmapFactory.decodeFile(f.absolutePath) ?: return@withContext null
+            val maxDim = 256
+            val scaled = if (raw.width > maxDim || raw.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / raw.width, maxDim.toFloat() / raw.height)
+                Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * ratio).toInt().coerceAtLeast(1),
+                    (raw.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                raw
+            }
+            val out = java.io.ByteArrayOutputStream()
+            var quality = 78
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            var b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            while (b64.length > 220_000 && quality > 35) {
+                out.reset()
+                quality -= 15
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+            if (scaled !== raw) scaled.recycle()
+            raw.recycle()
+            b64.takeIf { it.isNotEmpty() && it.length <= 245_000 }
+        }.getOrNull()
+    }
+
+    suspend fun restoreAvatarFromBase64(accountId: String, base64Data: String): LocalAccount? =
+        withContext(Dispatchers.IO) {
+            val safeId = accountId.replace(Regex("[^a-zA-Z0-9\\-]"), "")
+            if (safeId.isEmpty() || base64Data.isBlank()) return@withContext null
+            runCatching {
+                val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                if (bytes.isEmpty()) return@withContext null
+                val avatarDir = File(context.filesDir, "avatars").apply { mkdirs() }
+                val destFile = File(avatarDir, "$safeId.jpg").canonicalFile
+                if (!destFile.path.startsWith(avatarDir.canonicalPath + File.separator)) {
+                    return@withContext null
+                }
+                FileOutputStream(destFile).use { it.write(bytes) }
+                val records = loadRecords().toMutableList()
+                val index = records.indexOfFirst { it.account.id == accountId }
+                if (index < 0) return@withContext null
+                val updated = records[index].account.copy(avatarPath = destFile.absolutePath)
+                records[index] = records[index].copy(account = updated)
+                saveRecords(records)
+                updated
+            }.getOrNull()
+        }
+
     fun loadAvatarBitmap(avatarPath: String?): Bitmap? {
         if (avatarPath.isNullOrBlank()) return null
         return runCatching {

@@ -50,9 +50,43 @@ object SchedulePreferences {
     private const val KEY_PLAN_START_MILLIS = "plan_start_millis"
     private const val KEY_MAX_DAILY_MINS = "max_daily_study_mins"
     private const val KEY_COACH_CAN_EDIT_PLAN = "coach_can_edit_plan"
+    private const val KEY_PREFERRED_LANGUAGE = "preferred_language"
+    private const val KEY_LAST_SYNCED_UID = "last_synced_firebase_uid"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadTeacherLessonsRawJson(context: Context): String =
+        prefs(context).getString(KEY_LESSONS, "[]").orEmpty().ifBlank { "[]" }
+
+    fun saveTeacherLessonsRawJson(context: Context, rawJson: String) {
+        val safe = rawJson.trim().ifBlank { "[]" }
+        prefs(context).edit().putString(KEY_LESSONS, safe).apply()
+    }
+
+    fun loadLastSyncedFirebaseUid(context: Context): String? =
+        prefs(context).getString(KEY_LAST_SYNCED_UID, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastSyncedFirebaseUid(context: Context, uid: String?) {
+        val editor = prefs(context).edit()
+        if (uid.isNullOrBlank()) {
+            editor.remove(KEY_LAST_SYNCED_UID)
+        } else {
+            editor.putString(KEY_LAST_SYNCED_UID, uid)
+        }
+        editor.apply()
+    }
+
+    fun loadPreferredLanguageName(context: Context): String =
+        prefs(context).getString(KEY_PREFERRED_LANGUAGE, "AUTO").orEmpty().ifBlank { "AUTO" }
+
+    fun savePreferredLanguageName(context: Context, name: String) {
+        val safe = when (name.uppercase()) {
+            "ARABIC", "ENGLISH", "AUTO" -> name.uppercase()
+            else -> "AUTO"
+        }
+        prefs(context).edit().putString(KEY_PREFERRED_LANGUAGE, safe).apply()
+    }
 
     fun loadTeacherLessons(context: Context): List<TeacherLesson> {
         val raw = prefs(context).getString(KEY_LESSONS, null).orEmpty()

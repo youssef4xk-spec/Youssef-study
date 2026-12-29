@@ -5,57 +5,153 @@
       "description": "Authenticated student profile stored securely per Firebase Auth UID (never stores passwords, salts, or hashes).",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID matching the document path."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Student username / display name."
-        },
-        "email": {
-          "type": "string",
-          "description": "Student email address (PII, owner/admin only)."
-        },
-        "isEmailVerified": {
-          "type": "boolean",
-          "description": "Whether the student verified their email address via Firebase email verification link."
-        },
-        "gradeOrGoal": {
-          "type": "string",
-          "description": "Optional grade level or study goal."
-        },
-        "bio": {
-          "type": "string",
-          "description": "Optional short bio or study note."
-        },
-        "photoUrl": {
-          "type": "string",
-          "description": "Optional profile avatar URL."
-        },
-        "provider": {
-          "type": "string",
-          "enum": ["email", "google"],
-          "description": "Sign-in method used when the profile was created."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written via FieldValue.serverTimestamp() when profile is first created."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written via FieldValue.serverTimestamp() on every profile update."
-        }
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "isEmailVerified": { "type": "boolean" },
+        "gradeOrGoal": { "type": "string" },
+        "bio": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "provider": { "type": "string", "enum": ["email", "google"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "displayName", "email", "isEmailVerified", "provider", "createdAt", "updatedAt"]
+    },
+    "PlanMeta": {
+      "title": "PlanMeta",
+      "description": "Full-year study plan metadata backed up per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "yearTitle": { "type": "string" },
+        "strategySummary": { "type": "string" },
+        "totalWeeks": { "type": "integer" },
+        "targetHoursPerWeek": { "type": "integer" },
+        "lastUpdatedMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "yearTitle", "strategySummary", "totalWeeks", "targetHoursPerWeek", "lastUpdatedMs", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Reminder preferences, teacher lessons schedule JSON, language, and AI Coach plan-edit permission.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dailyEnabled": { "type": "boolean" },
+        "alarmStyle": { "type": "boolean" },
+        "dailyHour": { "type": "integer" },
+        "dailyMinute": { "type": "integer" },
+        "teacherRemindersEnabled": { "type": "boolean" },
+        "planStartDateMillis": { "type": "integer" },
+        "maxDailyStudyMinutes": { "type": "integer" },
+        "coachCanEditPlan": { "type": "boolean" },
+        "preferredLanguage": { "type": "string", "enum": ["AUTO", "ARABIC", "ENGLISH"] },
+        "lessonsJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dailyEnabled", "alarmStyle", "dailyHour", "dailyMinute", "teacherRemindersEnabled", "planStartDateMillis", "maxDailyStudyMinutes", "coachCanEditPlan", "preferredLanguage", "lessonsJson", "updatedAt"]
+    },
+    "UserAvatar": {
+      "title": "UserAvatar",
+      "description": "Compressed profile avatar thumbnail stored as base64 per user (max ~250KB).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "imageBase64", "updatedAt"]
+    },
+    "StudyBook": {
+      "title": "StudyBook",
+      "description": "Uploaded PDF textbook metadata and AI-extracted summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "pageCount": { "type": "integer" },
+        "summary": { "type": "string" },
+        "chapterCount": { "type": "integer" },
+        "accentKey": { "type": "string" },
+        "addedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "title", "subject", "fileName", "fileSizeBytes", "pageCount", "summary", "chapterCount", "accentKey", "addedAtMs", "updatedAt"]
+    },
+    "StudyTask": {
+      "title": "StudyTask",
+      "description": "Study session/task item with completion state and saved AI explanation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "bookId": { "type": "integer" },
+        "bookTitle": { "type": "string" },
+        "subject": { "type": "string" },
+        "accentKey": { "type": "string" },
+        "title": { "type": "string" },
+        "chapterName": { "type": "string" },
+        "description": { "type": "string" },
+        "term": { "type": "string", "enum": ["TERM_1", "TERM_2", "TERM_3", "REVIEW"] },
+        "weekNumber": { "type": "integer" },
+        "estimatedMinutes": { "type": "integer" },
+        "taskType": { "type": "string", "enum": ["LEARN", "PRACTICE", "REVIEW", "MILESTONE"] },
+        "priority": { "type": "string", "enum": ["CORE", "HIGH", "REVIEW"] },
+        "isCompleted": { "type": "boolean" },
+        "aiExplanation": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "bookId", "bookTitle", "subject", "accentKey", "title", "chapterName", "description", "term", "weekNumber", "estimatedMinutes", "taskType", "priority", "isCompleted", "updatedAt"]
+    },
+    "CoachMessage": {
+      "title": "CoachMessage",
+      "description": "Saved AI Coach conversation message.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "localId": { "type": "integer" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "content": { "type": "string" },
+        "timestampMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "localId", "role", "content", "timestampMs", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Per-user profile document isolated to the authenticated owner (and verified admin read)."
+    },
+    "/users/{userId}/appData/planMeta": {
+      "schema": { "$ref": "#/entities/PlanMeta" },
+      "description": "Per-user study plan metadata backup."
+    },
+    "/users/{userId}/appData/settings": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user reminders, teacher schedule, language, and AI Coach settings backup."
+    },
+    "/users/{userId}/appData/avatar": {
+      "schema": { "$ref": "#/entities/UserAvatar" },
+      "description": "Per-user compressed profile avatar thumbnail backup."
+    },
+    "/users/{userId}/books/{bookId}": {
+      "schema": { "$ref": "#/entities/StudyBook" },
+      "description": "Per-user uploaded PDF metadata and summaries."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/StudyTask" },
+      "description": "Per-user study tasks, completion progress, and AI explanations."
+    },
+    "/users/{userId}/coachMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/CoachMessage" },
+      "description": "Per-user AI Coach conversation history."
     }
   }
 }

@@ -6,6 +6,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.auth.FirestoreAppDataSync
+import com.example.auth.LocalAccount
+import com.example.auth.LocalAccountStore
 import com.example.data.ai.CoachPlanEditor
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
@@ -55,11 +58,14 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         val loadedLessons = SchedulePreferences.loadTeacherLessons(application)
         val loadedSettings = SchedulePreferences.loadReminderSettings(application)
         val loadedCoachCanEdit = SchedulePreferences.loadCoachCanEditPlan(application)
+        val loadedLangName = SchedulePreferences.loadPreferredLanguageName(application)
+        val loadedLang = StudyLanguage.entries.firstOrNull { it.name == loadedLangName } ?: StudyLanguage.AUTO
         _uiState.update {
             it.copy(
                 teacherLessons = loadedLessons,
                 reminderSettings = loadedSettings,
-                coachCanEditPlan = loadedCoachCanEdit
+                coachCanEditPlan = loadedCoachCanEdit,
+                preferredLanguage = loadedLang
             )
         }
         runCatching { StudyReminderScheduler.rescheduleAll(application) }
@@ -125,6 +131,47 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun syncWithCloudOnLogin(
+        accountStore: LocalAccountStore,
+        account: LocalAccount,
+        onAccountUpdated: (LocalAccount) -> Unit
+    ) {
+        viewModelScope.launch {
+            val outcome = FirestoreAppDataSync.syncOrRestoreAll(
+                context = getApplication(),
+                repository = repository,
+                accountStore = accountStore,
+                localAccount = account
+            )
+            val refreshedAccount = accountStore.getCurrentAccount()
+            if (refreshedAccount != null && refreshedAccount != account) {
+                onAccountUpdated(refreshedAccount)
+            }
+            if (outcome.restoredSettings) {
+                val lessons = SchedulePreferences.loadTeacherLessons(getApplication())
+                val settings = SchedulePreferences.loadReminderSettings(getApplication())
+                val canEdit = SchedulePreferences.loadCoachCanEditPlan(getApplication())
+                val lang = outcome.restoredLanguageName?.let { name ->
+                    StudyLanguage.entries.firstOrNull { it.name == name }
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        teacherLessons = lessons,
+                        reminderSettings = settings,
+                        coachCanEditPlan = canEdit,
+                        preferredLanguage = lang ?: current.preferredLanguage
+                    )
+                }
+                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+            }
+            if (outcome.restoredCount > 0) {
+                _uiState.update {
+                    it.copy(statusBanner = "Restored your saved study data & profile from Firebase!")
+                }
+            }
+        }
+    }
+
     fun addTeacherLesson(lesson: TeacherLesson) {
         val updated = _uiState.value.teacherLessons + lesson
         SchedulePreferences.saveTeacherLessons(getApplication(), updated)
@@ -135,6 +182,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 statusBanner = "Added ${lesson.subject} lesson to your calendar & reminders."
             )
         }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun deleteTeacherLesson(lessonId: String) {
@@ -142,6 +190,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         SchedulePreferences.saveTeacherLessons(getApplication(), updated)
         runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
         _uiState.update { it.copy(teacherLessons = updated) }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun parseAndAddTeacherSchedule(rawText: String) {
@@ -170,6 +219,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         statusBanner = "Added ${parsed.size} teacher lesson(s) to your calendar & alarms!"
                     )
                 }
+                FirestoreAppDataSync.upsertSettings(getApplication())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -185,6 +235,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         SchedulePreferences.saveReminderSettings(getApplication(), newSettings)
         runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
         _uiState.update { it.copy(reminderSettings = newSettings) }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun testReminderNotification() {
@@ -220,6 +271,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun undoLastCoachPlanEdit() {
@@ -229,6 +281,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 repository.restorePlanSnapshot(snapshot.first, snapshot.second)
                 lastCoachEditSnapshot = null
                 runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+                snapshot.first?.let { FirestoreAppDataSync.upsertPlanMeta(getApplication(), it) }
+                FirestoreAppDataSync.replaceAllTasks(getApplication(), repository.getTasksSnapshot())
                 _uiState.update {
                     it.copy(
                         undoableCoachEditMessageId = null,
@@ -321,6 +375,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     "Here is a visual diagram for: $clean"
                 }
                 val targetId = repository.addCoachMessage("model", label)
+                if (targetId > 0L) {
+                    FirestoreAppDataSync.upsertCoachMessage(
+                        getApplication(),
+                        com.example.data.local.CoachMessageEntity(id = targetId, role = "model", content = label)
+                    )
+                }
                 _uiState.update { current ->
                     current.copy(
                         coachImageGenState = VisualPhotoState.Idle,
@@ -348,7 +408,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPreferredLanguage(language: StudyLanguage) {
+        SchedulePreferences.savePreferredLanguageName(getApplication(), language.name)
         _uiState.update { it.copy(preferredLanguage = language) }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun openAddPdfSheet() {
@@ -549,11 +611,15 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     accentKey = generated.accentKey
                 )
 
-                repository.saveGeneratedPlan(
+                val savedBookId = repository.saveGeneratedPlan(
                     meta = meta,
                     book = book,
                     tasks = generated.tasks
                 )
+                FirestoreAppDataSync.upsertPlanMeta(getApplication(), meta)
+                FirestoreAppDataSync.upsertBook(getApplication(), book.copy(id = savedBookId))
+                val latestBookTasks = repository.getTasksSnapshot().filter { it.bookId == savedBookId }
+                FirestoreAppDataSync.upsertTasksBatch(getApplication(), latestBookTasks)
 
                 _uiState.update {
                     it.copy(
@@ -597,14 +663,23 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTask(task: StudyTaskEntity) {
+        val updated = task.copy(isCompleted = !task.isCompleted)
         viewModelScope.launch {
-            repository.toggleTask(task.id, !task.isCompleted)
+            repository.toggleTask(task.id, updated.isCompleted)
+            FirestoreAppDataSync.upsertTask(getApplication(), updated)
         }
     }
 
     fun deleteBook(book: StudyBookEntity) {
         viewModelScope.launch {
+            val taskIdsToRemove = repository.getTasksSnapshot()
+                .filter { it.bookId == book.id }
+                .map { it.id }
             repository.deleteBook(book.id)
+            FirestoreAppDataSync.deleteBookAndTasks(getApplication(), book.id, taskIdsToRemove)
+            if (repository.getBooksSnapshot().isEmpty()) {
+                FirestoreAppDataSync.deletePlanMeta(getApplication())
+            }
             _uiState.update {
                 it.copy(statusBanner = "Removed \"${book.title}\" and its sessions from your plan.")
             }
@@ -661,6 +736,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (result.isNotBlank()) {
                     repository.saveTaskExplanation(task.id, result)
+                    FirestoreAppDataSync.upsertTask(getApplication(), task.copy(aiExplanation = result))
                     _uiState.update { it.copy(explanationState = ExplanationState.Success(result)) }
                 } else {
                     _uiState.update { it.copy(explanationState = ExplanationState.Error("Empty response from AI.")) }
@@ -932,7 +1008,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            repository.addCoachMessage("user", displayPrompt)
+            val userMsgId = repository.addCoachMessage("user", displayPrompt)
+            if (userMsgId > 0L) {
+                FirestoreAppDataSync.upsertCoachMessage(
+                    getApplication(),
+                    com.example.data.local.CoachMessageEntity(id = userMsgId, role = "user", content = displayPrompt)
+                )
+            }
             try {
                 ensureFirebaseReady()
                 val state = _uiState.value
@@ -971,16 +1053,34 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                             )
                             if (plan.changeSummaries.isNotEmpty()) {
                                 lastCoachEditSnapshot = currentMeta to currentTasks
-                                plan.updatedMeta?.let { repository.upsertPlanMeta(it) }
-                                plan.tasksToUpdate.forEach { repository.updateTask(it) }
-                                plan.tasksToInsert.forEach { repository.insertTask(it) }
-                                plan.taskIdsToDelete.forEach { repository.deleteTask(it) }
+                                plan.updatedMeta?.let {
+                                    repository.upsertPlanMeta(it)
+                                    FirestoreAppDataSync.upsertPlanMeta(getApplication(), it)
+                                }
+                                plan.tasksToUpdate.forEach {
+                                    repository.updateTask(it)
+                                    FirestoreAppDataSync.upsertTask(getApplication(), it)
+                                }
+                                plan.tasksToInsert.forEach {
+                                    val insertedId = repository.insertTask(it)
+                                    FirestoreAppDataSync.upsertTask(getApplication(), it.copy(id = insertedId))
+                                }
+                                plan.taskIdsToDelete.forEach {
+                                    repository.deleteTask(it)
+                                    FirestoreAppDataSync.deleteTask(getApplication(), it)
+                                }
                                 runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
 
                                 val confirmation = decision.replyMessage.ifBlank {
                                     "Done! I updated your study plan (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
                                 }
                                 val msgId = repository.addCoachMessage("model", confirmation)
+                                if (msgId > 0L) {
+                                    FirestoreAppDataSync.upsertCoachMessage(
+                                        getApplication(),
+                                        com.example.data.local.CoachMessageEntity(id = msgId, role = "model", content = confirmation)
+                                    )
+                                }
                                 _uiState.update { current ->
                                     current.copy(
                                         coachReplyState = CoachReplyState.Idle,
@@ -993,7 +1093,13 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         if (decision.replyMessage.isNotBlank()) {
-                            repository.addCoachMessage("model", decision.replyMessage)
+                            val replyId = repository.addCoachMessage("model", decision.replyMessage)
+                            if (replyId > 0L) {
+                                FirestoreAppDataSync.upsertCoachMessage(
+                                    getApplication(),
+                                    com.example.data.local.CoachMessageEntity(id = replyId, role = "model", content = decision.replyMessage)
+                                )
+                            }
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
                             return@launch
                         }
@@ -1018,6 +1124,12 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (result.text.isNotBlank()) {
                     val msgId = repository.addCoachMessage("model", result.text)
+                    if (msgId > 0L) {
+                        FirestoreAppDataSync.upsertCoachMessage(
+                            getApplication(),
+                            com.example.data.local.CoachMessageEntity(id = msgId, role = "model", content = result.text)
+                        )
+                    }
                     _uiState.update { current ->
                         var nextSources = current.coachSourcesByMessage
                         var nextNotes = current.coachNotesByMessage
@@ -1059,6 +1171,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCoachHistory() {
         viewModelScope.launch {
             repository.clearCoachMessages()
+            FirestoreAppDataSync.clearCoachMessages(getApplication())
         }
     }
 

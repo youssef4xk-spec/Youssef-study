@@ -27,6 +27,9 @@ interface StudyDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBook(book: StudyBookEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBooks(books: List<StudyBookEntity>)
+
     @Query("DELETE FROM study_books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
 
@@ -66,8 +69,14 @@ interface StudyDao {
     @Query("SELECT * FROM coach_messages ORDER BY timestampMs ASC, id ASC")
     fun observeCoachMessages(): Flow<List<CoachMessageEntity>>
 
+    @Query("SELECT * FROM coach_messages ORDER BY timestampMs ASC, id ASC")
+    suspend fun getCoachMessagesSnapshot(): List<CoachMessageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCoachMessage(message: CoachMessageEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCoachMessages(messages: List<CoachMessageEntity>)
 
     @Query("DELETE FROM coach_messages")
     suspend fun clearCoachMessages()

@@ -17,7 +17,7 @@ object FirestoreUserSync {
     private const val TAG = "FirestoreUserSync"
     private const val COLLECTION_USERS = "users"
 
-    private fun getDb(context: Context): FirebaseFirestore? {
+    internal fun getDb(context: Context): FirebaseFirestore? {
         val authApp = EmailAuthHelper.getAuthFirebaseApp(context) ?: return null
         val databaseId = context.getString(R.string.firestore_database_id)
         if (databaseId.isBlank()) return null
@@ -87,6 +87,34 @@ object FirestoreUserSync {
         } catch (e: Exception) {
             Log.w(TAG, "Firestore user sync failed for path=$COLLECTION_USERS/$uid: ${e.message}", e)
             Result.failure(e)
+        }
+    }
+
+    suspend fun pullUserProfile(
+        context: Context,
+        accountStore: LocalAccountStore,
+        localAccount: LocalAccount
+    ): LocalAccount? {
+        val user = EmailAuthHelper.getCurrentUser(context) ?: return null
+        val uid = user.uid.takeIf { it.isNotBlank() } ?: return null
+        val db = getDb(context) ?: return null
+        return try {
+            val snap = db.collection(COLLECTION_USERS).document(uid).get().await()
+            if (!snap.exists()) return null
+            val displayName = snap.getString("displayName")
+            val gradeOrGoal = snap.getString("gradeOrGoal")
+            val bio = snap.getString("bio")
+            accountStore.applyCloudProfile(
+                accountId = localAccount.id,
+                displayName = displayName,
+                gradeOrGoal = gradeOrGoal,
+                bio = bio
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Firestore profile pull failed: ${e.message}", e)
+            null
         }
     }
 }

@@ -56,6 +56,144 @@ service cloud.firestore {
         data.updatedAt <= request.time;
     }
 
+    function isValidPlanMeta(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.yearTitle is string &&
+        data.yearTitle.size() >= 1 &&
+        data.yearTitle.size() <= 200 &&
+        data.strategySummary is string &&
+        data.strategySummary.size() <= 2000 &&
+        data.totalWeeks is int &&
+        data.totalWeeks >= 4 &&
+        data.totalWeeks <= 104 &&
+        data.targetHoursPerWeek is int &&
+        data.targetHoursPerWeek >= 1 &&
+        data.targetHoursPerWeek <= 60 &&
+        data.lastUpdatedMs is int &&
+        data.lastUpdatedMs >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidSettings(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.dailyEnabled is bool &&
+        data.alarmStyle is bool &&
+        data.dailyHour is int &&
+        data.dailyHour >= 0 &&
+        data.dailyHour <= 23 &&
+        data.dailyMinute is int &&
+        data.dailyMinute >= 0 &&
+        data.dailyMinute <= 59 &&
+        data.teacherRemindersEnabled is bool &&
+        data.planStartDateMillis is int &&
+        data.planStartDateMillis >= 0 &&
+        data.maxDailyStudyMinutes is int &&
+        data.maxDailyStudyMinutes >= 15 &&
+        data.maxDailyStudyMinutes <= 600 &&
+        data.coachCanEditPlan is bool &&
+        data.preferredLanguage is string &&
+        data.preferredLanguage in ['AUTO', 'ARABIC', 'ENGLISH'] &&
+        data.lessonsJson is string &&
+        data.lessonsJson.size() <= 100000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidAvatar(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.imageBase64 is string &&
+        data.imageBase64.size() >= 1 &&
+        data.imageBase64.size() <= 250000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidBook(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.localId is int &&
+        data.localId > 0 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 250 &&
+        data.subject is string &&
+        data.subject.size() <= 120 &&
+        data.fileName is string &&
+        data.fileName.size() <= 300 &&
+        data.fileSizeBytes is int &&
+        data.fileSizeBytes >= 0 &&
+        data.pageCount is int &&
+        data.pageCount >= 0 &&
+        data.summary is string &&
+        data.summary.size() <= 4000 &&
+        data.chapterCount is int &&
+        data.chapterCount >= 0 &&
+        data.accentKey is string &&
+        data.accentKey.size() <= 40 &&
+        data.addedAtMs is int &&
+        data.addedAtMs >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidTask(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.localId is int &&
+        data.localId > 0 &&
+        data.bookId is int &&
+        data.bookId > 0 &&
+        data.bookTitle is string &&
+        data.bookTitle.size() <= 250 &&
+        data.subject is string &&
+        data.subject.size() <= 120 &&
+        data.accentKey is string &&
+        data.accentKey.size() <= 40 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 250 &&
+        data.chapterName is string &&
+        data.chapterName.size() <= 200 &&
+        data.description is string &&
+        data.description.size() <= 2000 &&
+        data.term is string &&
+        data.term in ['TERM_1', 'TERM_2', 'TERM_3', 'REVIEW'] &&
+        data.weekNumber is int &&
+        data.weekNumber >= 1 &&
+        data.weekNumber <= 104 &&
+        data.estimatedMinutes is int &&
+        data.estimatedMinutes >= 5 &&
+        data.estimatedMinutes <= 360 &&
+        data.taskType is string &&
+        data.taskType in ['LEARN', 'PRACTICE', 'REVIEW', 'MILESTONE'] &&
+        data.priority is string &&
+        data.priority in ['CORE', 'HIGH', 'REVIEW'] &&
+        data.isCompleted is bool &&
+        (!('aiExplanation' in data) || data.aiExplanation == null || (data.aiExplanation is string && data.aiExplanation.size() <= 20000)) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidCoachMessage(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.localId is int &&
+        data.localId > 0 &&
+        data.role is string &&
+        data.role in ['user', 'model'] &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 16000 &&
+        data.timestampMs is int &&
+        data.timestampMs >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       // Strictly restrict PII profile reads to the owner or verified admin
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -78,6 +216,73 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'isEmailVerified', 'gradeOrGoal', 'bio', 'photoUrl', 'updatedAt']);
 
       allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Per-user app backup documents: planMeta, settings, avatar
+      match /appData/planMeta {
+        allow read, delete: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'yearTitle', 'strategySummary', 'totalWeeks', 'targetHoursPerWeek', 'lastUpdatedMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'yearTitle', 'strategySummary', 'totalWeeks', 'targetHoursPerWeek', 'lastUpdatedMs', 'updatedAt']) &&
+          isValidPlanMeta(incoming(), userId);
+      }
+
+      match /appData/settings {
+        allow read, delete: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
+          isValidSettings(incoming(), userId);
+      }
+
+      match /appData/avatar {
+        allow read, delete: if isValidId(userId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'imageBase64', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'imageBase64', 'updatedAt']) &&
+          isValidAvatar(incoming(), userId);
+      }
+
+      // Uploaded PDF book metadata & summaries
+      match /books/{bookId} {
+        allow get: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(bookId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(bookId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'localId', 'title', 'subject', 'fileName', 'fileSizeBytes', 'pageCount', 'summary', 'chapterCount', 'accentKey', 'addedAtMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'title', 'subject', 'fileName', 'fileSizeBytes', 'pageCount', 'summary', 'chapterCount', 'accentKey', 'addedAtMs', 'updatedAt']) &&
+          isValidBook(incoming(), userId);
+      }
+
+      // Study tasks & completion progress & AI explanations
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(taskId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'localId', 'bookId', 'bookTitle', 'subject', 'accentKey', 'title', 'chapterName', 'description', 'term', 'weekNumber', 'estimatedMinutes', 'taskType', 'priority', 'isCompleted', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'bookId', 'bookTitle', 'subject', 'accentKey', 'title', 'chapterName', 'description', 'term', 'weekNumber', 'estimatedMinutes', 'taskType', 'priority', 'isCompleted', 'aiExplanation', 'updatedAt']) &&
+          isValidTask(incoming(), userId);
+      }
+
+      // AI Coach chat history
+      match /coachMessages/{messageId} {
+        allow get: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(messageId) && isOwner(userId);
+        allow create, update: if isValidId(userId) &&
+          isValidId(messageId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['userId', 'localId', 'role', 'content', 'timestampMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'role', 'content', 'timestampMs', 'updatedAt']) &&
+          isValidCoachMessage(incoming(), userId);
+      }
     }
   }
 }

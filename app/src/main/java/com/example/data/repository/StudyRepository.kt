@@ -16,6 +16,7 @@ class StudyRepository(private val dao: StudyDao) {
     suspend fun getBooksSnapshot(): List<StudyBookEntity> = dao.getBooksSnapshot()
     suspend fun getTasksSnapshot(): List<StudyTaskEntity> = dao.getAllTasksSnapshot()
     suspend fun getPlanMetaSnapshot(): StudyPlanMetaEntity? = dao.getPlanMetaSnapshot()
+    suspend fun getCoachMessagesSnapshot(): List<CoachMessageEntity> = dao.getCoachMessagesSnapshot()
 
     suspend fun upsertPlanMeta(meta: StudyPlanMetaEntity) {
         dao.upsertPlanMeta(meta)
@@ -25,6 +26,37 @@ class StudyRepository(private val dao: StudyDao) {
 
     suspend fun updateTask(task: StudyTaskEntity) {
         dao.updateTask(task)
+    }
+
+    suspend fun restoreBooksAndTasks(
+        meta: StudyPlanMetaEntity?,
+        books: List<StudyBookEntity>,
+        tasks: List<StudyTaskEntity>
+    ) {
+        if (meta != null) {
+            dao.upsertPlanMeta(meta)
+        }
+        if (books.isNotEmpty()) {
+            dao.insertBooks(books)
+        }
+        val validBookIds = dao.getBooksSnapshot().map { it.id }.toSet()
+        val safeTasks = tasks.filter { it.bookId in validBookIds }
+        if (safeTasks.isNotEmpty()) {
+            dao.insertTasks(safeTasks)
+        }
+    }
+
+    suspend fun restoreCoachMessages(messages: List<CoachMessageEntity>) {
+        if (messages.isNotEmpty()) {
+            dao.insertCoachMessages(messages)
+        }
+    }
+
+    suspend fun clearAllUserLocalData() {
+        dao.clearTasks()
+        dao.clearBooks()
+        dao.clearPlanMeta()
+        dao.clearCoachMessages()
     }
 
     suspend fun restorePlanSnapshot(

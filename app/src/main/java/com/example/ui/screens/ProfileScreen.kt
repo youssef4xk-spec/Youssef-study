@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.auth.AuthResult
 import com.example.auth.EmailAuthHelper
+import com.example.auth.FirestoreAppDataSync
 import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
@@ -152,7 +153,10 @@ fun ProfileScreen(
                     is AuthResult.Success -> {
                         onAccountUpdated(res.account)
                         profileIsError = false
-                        profileMessage = "Profile photo updated!"
+                        profileMessage = "Profile photo updated & backed up!"
+                        scope.launch {
+                            FirestoreAppDataSync.upsertAvatar(context, accountStore, res.account.avatarPath)
+                        }
                     }
                     is AuthResult.Error -> {
                         profileIsError = true
@@ -351,6 +355,9 @@ fun ProfileScreen(
                                                 onAccountUpdated(res.account)
                                                 profileIsError = false
                                                 profileMessage = "Profile photo removed."
+                                                scope.launch {
+                                                    FirestoreAppDataSync.deleteAvatar(context)
+                                                }
                                             }
                                             is AuthResult.Error -> {
                                                 profileIsError = true

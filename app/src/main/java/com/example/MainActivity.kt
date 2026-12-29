@@ -126,9 +126,18 @@ private fun FullMarkRoot() {
             }
         } else {
             key(account.id) {
+                val vm: StudyViewModel = viewModel(key = account.id)
                 LaunchedEffect(account.id) {
                     if (EmailAuthHelper.getCurrentUser(context) != null) {
-                        FirestoreUserSync.upsertUserProfile(context, account)
+                        val restoredProfile = FirestoreUserSync.pullUserProfile(context, accountStore, account)
+                        val activeAccount = restoredProfile ?: account
+                        if (restoredProfile != null && restoredProfile != account) {
+                            currentAccount = restoredProfile
+                        }
+                        FirestoreUserSync.upsertUserProfile(context, activeAccount)
+                        vm.syncWithCloudOnLogin(accountStore, activeAccount) { updatedAccount ->
+                            currentAccount = updatedAccount
+                        }
                     }
                 }
                 YoussefStudyApp(
@@ -145,7 +154,7 @@ private fun FullMarkRoot() {
                         showProfile = false
                         showOnboarding = false
                     },
-                    viewModel = viewModel(key = account.id)
+                    viewModel = vm
                 )
             }
         }
