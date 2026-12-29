@@ -59,6 +59,8 @@
         "gender": { "type": "string", "enum": ["", "male", "female", "other"] },
         "age": { "type": "integer" },
         "onboardingCompleted": { "type": "boolean" },
+        "studiedSecondsDateKey": { "type": "string" },
+        "studiedSecondsToday": { "type": "integer" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "dailyEnabled", "alarmStyle", "dailyHour", "dailyMinute", "teacherRemindersEnabled", "planStartDateMillis", "maxDailyStudyMinutes", "coachCanEditPlan", "preferredLanguage", "lessonsJson", "updatedAt"]
@@ -129,6 +131,7 @@
         "role": { "type": "string", "enum": ["user", "model"] },
         "content": { "type": "string" },
         "timestampMs": { "type": "integer" },
+        "planDiffJson": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "localId", "role", "content", "timestampMs", "updatedAt"]

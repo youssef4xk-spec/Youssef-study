@@ -70,6 +70,7 @@ import com.example.ui.screens.StudentSetupScreen
 import com.example.ui.screens.YearPlanScreen
 import com.example.ui.sheets.AddPdfSheet
 import com.example.ui.sheets.InteractiveExamSheet
+import com.example.ui.sheets.PlanDiffSheet
 import com.example.ui.sheets.TaskDetailSheet
 import com.example.ui.sheets.TeacherScheduleSheet
 import com.example.ui.theme.AuroraMint
@@ -293,7 +294,11 @@ private fun YoussefStudyApp(
                     AppTab.BOOKS -> BooksLibraryScreen(
                         state = state,
                         onAddPdfClick = viewModel::openAddPdfSheet,
-                        onDeleteBook = viewModel::deleteBook
+                        onDeleteBook = viewModel::deleteBook,
+                        onMergeLibraryBooks = viewModel::mergeLibraryBooks,
+                        onMergeDevicePdfUris = viewModel::mergeDevicePdfUris,
+                        onDismissMergedPdf = viewModel::dismissMergedPdfResult,
+                        onShowMessage = viewModel::showStatusMessage
                     )
                     AppTab.COACH -> CoachFocusScreen(
                         state = state,
@@ -301,6 +306,7 @@ private fun YoussefStudyApp(
                         onToggleWebSearch = viewModel::toggleCoachWebSearch,
                         onToggleCanEditPlan = viewModel::toggleCoachCanEditPlan,
                         onUndoCoachEdit = viewModel::undoLastCoachPlanEdit,
+                        onViewPlanChanges = viewModel::openPlanDiff,
                         onAttachPhoto = viewModel::attachCoachPhotoFromUri,
                         onClearPendingPhoto = viewModel::clearCoachPendingImage,
                         onGenerateCoachPhoto = viewModel::requestCoachDiagramPhoto,
@@ -423,6 +429,14 @@ private fun YoussefStudyApp(
                 onUpdateSettings = viewModel::updateReminderSettings,
                 onTestNotification = viewModel::testReminderNotification,
                 onDismiss = viewModel::dismissTeacherScheduleSheet
+            )
+        }
+
+        state.activePlanDiff?.let { diff ->
+            PlanDiffSheet(
+                diff = diff,
+                onDismiss = viewModel::dismissPlanDiff,
+                onOpenYearPlan = { viewModel.selectTab(AppTab.YEAR) }
             )
         }
     }

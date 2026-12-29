@@ -120,4 +120,26 @@ class CoachAndPdfUnitTest {
         val veryFarDate = now + 200L * 7L * 24L * 60L * 60L * 1000L
         assertEquals(104, computeRemainingStudyWeeks(veryFarDate, now))
     }
+
+    @Test
+    fun `formatHoursPerDayLabel formats minutes into clear hours per day labels`() {
+        assertEquals("0.8h/day", com.example.data.local.formatHoursPerDayLabel(45))
+        assertEquals("1h/day", com.example.data.local.formatHoursPerDayLabel(60))
+        assertEquals("1.5h/day", com.example.data.local.formatHoursPerDayLabel(90))
+        assertEquals("3h/day", com.example.data.local.formatHoursPerDayLabel(180))
+    }
+
+    @Test
+    fun `formatStudiedElapsed formats seconds accurately`() {
+        assertEquals("0s", com.example.data.local.formatStudiedElapsed(0))
+        assertEquals("45s", com.example.data.local.formatStudiedElapsed(45))
+        assertEquals("12m 5s", com.example.data.local.formatStudiedElapsed(12 * 60 + 5))
+        assertEquals("1h 2m", com.example.data.local.formatStudiedElapsed(3720))
+    }
+
+    @Test
+    fun `sanitizePdfFileName keeps safe characters and appends pdf extension`() {
+        assertEquals("Physics_Merged.pdf", PdfHelper.sanitizePdfFileName("Physics/Merged?.pdf"))
+        assertEquals("Merged_Study_Pack.pdf", PdfHelper.sanitizePdfFileName("   "))
+    }
 }

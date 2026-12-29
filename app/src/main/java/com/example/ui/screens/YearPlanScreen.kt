@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DailyScheduleEngine
+import com.example.data.local.DailyTimelineEntry
 import com.example.data.local.StudyTaskEntity
 import com.example.data.local.defaultTodayStartMillis
 import com.example.ui.StudyUiState
@@ -79,12 +80,16 @@ fun YearPlanScreen(
             settings = state.reminderSettings
         )
     }
-    val selectedDaySchedule = remember(state.selectedCalendarDayMillis, scheduleMap, state.teacherLessons) {
+    val selectedDaySchedule = remember(state.selectedCalendarDayMillis, scheduleMap, state.teacherLessons, state.reminderSettings) {
         DailyScheduleEngine.getScheduleForDate(
             dateMillis = state.selectedCalendarDayMillis,
             scheduleMap = scheduleMap,
-            teacherLessons = state.teacherLessons
+            teacherLessons = state.teacherLessons,
+            settings = state.reminderSettings
         )
+    }
+    val timelineEntries = remember(selectedDaySchedule) {
+        DailyScheduleEngine.buildTimelineEntries(selectedDaySchedule)
     }
     val todayMillis = remember { defaultTodayStartMillis() }
     val weekStartMillis = remember(state.selectedCalendarDayMillis) {
@@ -292,57 +297,43 @@ fun YearPlanScreen(
                     }
                 }
 
-                // Teacher lessons for selected day
-                if (selectedDaySchedule.teacherLessons.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Teacher Lessons",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = IceWhite
-                        )
-                    }
-                    items(selectedDaySchedule.teacherLessons, key = { "lesson_${it.id}" }) { lesson ->
-                        LiquidGlassCard(
-                            cornerRadius = 22.dp,
-                            accentTint = PeriwinkleIris,
-                            onClick = onOpenTeacherSchedule,
-                            modifier = Modifier.fillMaxWidth()
+                // Daily awake window & study budget summary
+                item {
+                    LiquidGlassCard(
+                        cornerRadius = 20.dp,
+                        accentTint = GlacierCyan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_budget_summary_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(PeriwinkleIris.copy(alpha = 0.22f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.School, contentDescription = null, tint = PeriwinkleIris, modifier = Modifier.size(20.dp))
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = if (lesson.teacherName.isNotBlank()) "${lesson.subject} • ${lesson.teacherName}" else lesson.subject,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = IceWhite
-                                    )
-                                    Text(
-                                        text = DailyScheduleEngine.formatLessonRange(lesson),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = PeriwinkleIris
-                                    )
-                                }
-                                GlassBadge(text = "${lesson.durationMinutes}m", accent = PeriwinkleIris)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Awake ${DailyScheduleEngine.formatRange(selectedDaySchedule.wakeMins, selectedDaySchedule.sleepMins)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = IceWhite
+                                )
+                                Text(
+                                    text = "Free ${DailyScheduleEngine.formatDurationCompact(selectedDaySchedule.totalFreeMinutes)} • Goal ${DailyScheduleEngine.formatDurationCompact(state.reminderSettings.maxDailyStudyMinutes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MistSecondary
+                                )
                             }
+                            GlassBadge(
+                                text = "Planned ${DailyScheduleEngine.formatDurationCompact(selectedDaySchedule.scheduledStudyMinutes)}",
+                                accent = AuroraMint
+                            )
                         }
                     }
                 }
 
-                // Self-study tasks scheduled for selected day
+                // Unified chronological timeline header
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -350,18 +341,18 @@ fun YearPlanScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Daily Study Plan",
+                            text = "Daily Timeline",
                             style = MaterialTheme.typography.titleLarge,
                             color = IceWhite
                         )
                         GlassBadge(
-                            text = "${selectedDaySchedule.studyTasks.size} sessions",
+                            text = "${selectedDaySchedule.teacherLessons.size} lessons • ${selectedDaySchedule.studyTasks.size} study",
                             accent = AuroraMint
                         )
                     }
                 }
 
-                if (selectedDaySchedule.studyTasks.isEmpty()) {
+                if (timelineEntries.isEmpty()) {
                     item {
                         LiquidGlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
                             Column(
@@ -379,9 +370,9 @@ fun YearPlanScreen(
                                 )
                                 Text(
                                     text = if (!state.hasPlan) {
-                                        "Upload a PDF book and Full Mark will fill every day of your calendar around your teacher lessons."
+                                        "Upload a PDF book and Full Mark will fit every session into your free hours between lessons, wake-up, and sleep."
                                     } else {
-                                        "No new sessions assigned for this date. Use it for rest, revision, or an extra mock exam."
+                                        "No lessons or sessions assigned for this date. Use it for rest, revision, or a mock exam."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MistSecondary
@@ -398,22 +389,88 @@ fun YearPlanScreen(
                         }
                     }
                 } else {
-                    items(selectedDaySchedule.studyTasks, key = { "sched_${it.task.id}" }) { scheduled ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = DailyScheduleEngine.formatTime12h(
-                                    scheduled.suggestedStartHour,
-                                    scheduled.suggestedStartMinute
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GlacierCyan,
-                                modifier = Modifier.padding(start = 6.dp)
-                            )
-                            StudyTaskGlassRow(
-                                task = scheduled.task,
-                                onToggle = { onToggleTask(scheduled.task) },
-                                onClick = { onTaskClick(scheduled.task) }
-                            )
+                    items(
+                        items = timelineEntries,
+                        key = { entry ->
+                            when (entry) {
+                                is DailyTimelineEntry.LessonEntry -> "lesson_${entry.lesson.id}"
+                                is DailyTimelineEntry.StudyEntry -> "sched_${entry.scheduled.task.id}"
+                            }
+                        }
+                    ) { entry ->
+                        when (entry) {
+                            is DailyTimelineEntry.LessonEntry -> {
+                                val lesson = entry.lesson
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "${DailyScheduleEngine.formatLessonRange(lesson)} • Teacher Lesson",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PeriwinkleIris,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                    LiquidGlassCard(
+                                        cornerRadius = 22.dp,
+                                        accentTint = PeriwinkleIris,
+                                        onClick = onOpenTeacherSchedule,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(42.dp)
+                                                    .clip(CircleShape)
+                                                    .background(PeriwinkleIris.copy(alpha = 0.22f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.School,
+                                                    contentDescription = null,
+                                                    tint = PeriwinkleIris,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (lesson.teacherName.isNotBlank()) "${lesson.subject} • ${lesson.teacherName}" else lesson.subject,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = IceWhite
+                                                )
+                                                Text(
+                                                    text = "15m buffer before & after reserved",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MistSecondary
+                                                )
+                                            }
+                                            GlassBadge(text = "${lesson.durationMinutes}m", accent = PeriwinkleIris)
+                                        }
+                                    }
+                                }
+                            }
+                            is DailyTimelineEntry.StudyEntry -> {
+                                val scheduled = entry.scheduled
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "${DailyScheduleEngine.formatTaskRange(scheduled)} • Self-Study",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GlacierCyan,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                    StudyTaskGlassRow(
+                                        task = scheduled.task,
+                                        onToggle = { onToggleTask(scheduled.task) },
+                                        onClick = { onTaskClick(scheduled.task) }
+                                    )
+                                }
+                            }
                         }
                     }
                 }

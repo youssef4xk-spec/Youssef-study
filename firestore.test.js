@@ -264,7 +264,19 @@ test("Invalid backup payloads and shadow fields are rejected", async () => {
         gender: "male",
         age: 17,
         onboardingCompleted: true,
+        studiedSecondsDateKey: "2026-12-29",
+        studiedSecondsToday: 1800,
       })
+    )
+  );
+  await assertFails(
+    root.collection("appData").doc("settings").set(
+      validSettings(ALICE_UID, { studiedSecondsToday: 90000 })
+    )
+  );
+  await assertSucceeds(
+    root.collection("coachMessages").doc("6").set(
+      validCoachMessage(ALICE_UID, { planDiffJson: '{"summary":"1 change","entries":[]}' })
     )
   );
   await assertFails(root.collection("books").doc("1").set(validBook(ALICE_UID, { extraField: "bad" })));

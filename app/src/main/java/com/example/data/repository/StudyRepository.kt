@@ -37,7 +37,11 @@ class StudyRepository(private val dao: StudyDao) {
             dao.upsertPlanMeta(meta)
         }
         if (books.isNotEmpty()) {
-            dao.insertBooks(books)
+            val existingPaths = dao.getBooksSnapshot().associate { it.id to it.localFilePath }
+            val mergedBooks = books.map { b ->
+                if (b.localFilePath.isNullOrBlank()) b.copy(localFilePath = existingPaths[b.id]) else b
+            }
+            dao.insertBooks(mergedBooks)
         }
         val validBookIds = dao.getBooksSnapshot().map { it.id }.toSet()
         val safeTasks = tasks.filter { it.bookId in validBookIds }
@@ -94,6 +98,12 @@ class StudyRepository(private val dao: StudyDao) {
         dao.updateTaskExplanation(taskId, explanation)
     }
 
+    suspend fun insertBook(book: StudyBookEntity): Long = dao.insertBook(book)
+
+    suspend fun updateBookLocalFilePath(bookId: Long, path: String?) {
+        dao.updateBookLocalFilePath(bookId, path)
+    }
+
     suspend fun deleteBook(bookId: Long) {
         dao.deleteBookById(bookId)
         val remaining = dao.getBooksSnapshot()
@@ -112,11 +122,12 @@ class StudyRepository(private val dao: StudyDao) {
         dao.clearPlanMeta()
     }
 
-    suspend fun addCoachMessage(role: String, content: String): Long {
+    suspend fun addCoachMessage(role: String, content: String, planDiffJson: String? = null): Long {
         return dao.insertCoachMessage(
             CoachMessageEntity(
                 role = role,
-                content = content
+                content = content,
+                planDiffJson = planDiffJson
             )
         )
     }

@@ -33,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -49,6 +51,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.computeRemainingStudyWeeks
+import com.example.data.local.formatHoursPerDayLabel
 import com.example.data.pdf.LARGE_PDF_WARNING_BYTES
 import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
@@ -80,7 +83,7 @@ fun AddPdfSheet(
     onPdfsPicked: (List<android.net.Uri>) -> Unit,
     onRemovePdf: (SelectedPdfPayload) -> Unit,
     onClearPdfs: () -> Unit,
-    onGenerateClick: (subjectHint: String, goalNote: String, totalWeeks: Int, hoursPerWeek: Int) -> Unit
+    onGenerateClick: (subjectHint: String, goalNote: String, totalWeeks: Int, dailyStudyMinutes: Int) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val isMerge = state.hasPlan
@@ -101,15 +104,14 @@ fun AddPdfSheet(
         state.planMeta?.totalWeeks
             ?: computeRemainingStudyWeeks(state.reminderSettings.studyYearEndDateMillis).coerceIn(12, 52)
     }
-    val defaultHoursPerWeek = remember(state.planMeta?.targetHoursPerWeek, state.reminderSettings.maxDailyStudyMinutes) {
-        state.planMeta?.targetHoursPerWeek
-            ?: ((state.reminderSettings.maxDailyStudyMinutes * 7) / 60).coerceIn(4, 60)
+    val defaultDailyMinutes = remember(state.reminderSettings.maxDailyStudyMinutes) {
+        state.reminderSettings.maxDailyStudyMinutes.coerceIn(30, 600)
     }
     var totalWeeks by remember(defaultWeeks) {
         mutableIntStateOf(defaultWeeks)
     }
-    var hoursPerWeek by remember(defaultHoursPerWeek) {
-        mutableIntStateOf(defaultHoursPerWeek)
+    var dailyStudyMinutes by remember(defaultDailyMinutes) {
+        mutableIntStateOf(defaultDailyMinutes)
     }
 
     val pdfLauncher = rememberLauncherForActivityResult(
@@ -452,20 +454,62 @@ fun AddPdfSheet(
                 }
             }
 
-            // Target hours/week
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Weekly Pace Target",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MistSecondary
+            // Target hours / day
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Daily Study Pace (hours / day)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MistSecondary
+                    )
+                    GlassBadge(
+                        text = formatHoursPerDayLabel(dailyStudyMinutes),
+                        accent = PeriwinkleIris
+                    )
+                }
+                Slider(
+                    value = dailyStudyMinutes.toFloat(),
+                    onValueChange = { raw ->
+                        if (!isBusy) {
+                            val snapped = ((raw / 30f).toInt() * 30).coerceIn(30, 600)
+                            dailyStudyMinutes = snapped
+                        }
+                    },
+                    valueRange = 30f..600f,
+                    steps = 18,
+                    enabled = !isBusy,
+                    colors = SliderDefaults.colors(
+                        thumbColor = GlacierCyan,
+                        activeTrackColor = PeriwinkleIris,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pdf_daily_hours_slider")
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(6, 10, 14, 20).forEach { hrs ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        60 to "1h/day",
+                        90 to "1.5h/day",
+                        120 to "2h/day",
+                        180 to "3h/day",
+                        240 to "4h/day",
+                        360 to "6h/day"
+                    ).forEach { (mins, label) ->
                         LiquidGlassChip(
-                            label = "${hrs}h/w",
-                            selected = hoursPerWeek == hrs,
+                            label = label,
+                            selected = dailyStudyMinutes == mins,
                             accent = PeriwinkleIris,
-                            onClick = { if (!isBusy) hoursPerWeek = hrs }
+                            onClick = { if (!isBusy) dailyStudyMinutes = mins }
                         )
                     }
                 }
@@ -506,7 +550,7 @@ fun AddPdfSheet(
                 },
                 icon = if (isMerge) Icons.Rounded.LibraryAdd else Icons.Rounded.AutoAwesome,
                 enabled = !isBusy && isCombinedValid,
-                onClick = { onGenerateClick(subjectHint, goalNote, totalWeeks, hoursPerWeek) },
+                onClick = { onGenerateClick(subjectHint, goalNote, totalWeeks, dailyStudyMinutes) },
                 testTag = "generate_plan_button",
                 modifier = Modifier.fillMaxWidth()
             )

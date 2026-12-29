@@ -76,6 +76,7 @@ object FirestoreAppDataSync {
         val canEdit = SchedulePreferences.loadCoachCanEditPlan(context)
         val lang = SchedulePreferences.loadPreferredLanguageName(context)
         val lessonsJson = SchedulePreferences.loadTeacherLessonsRawJson(context).take(100_000)
+        val (studiedDateKey, studiedSecs) = SchedulePreferences.loadStudiedSecondsRaw(context)
         runSafely("upsertSettings") {
             root.collection(APP_DATA).document(DOC_SETTINGS).set(
                 mapOf(
@@ -100,6 +101,8 @@ object FirestoreAppDataSync {
                     "coachCanEditPlan" to canEdit,
                     "preferredLanguage" to (lang.takeIf { it in VALID_LANGUAGES } ?: "AUTO"),
                     "lessonsJson" to lessonsJson,
+                    "studiedSecondsDateKey" to studiedDateKey.take(20),
+                    "studiedSecondsToday" to studiedSecs.coerceIn(0, 86_400),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -253,6 +256,7 @@ object FirestoreAppDataSync {
                 SchedulePreferences.saveStudentRoutineProfile(context, StudentRoutineProfile())
                 SchedulePreferences.saveCoachCanEditPlan(context, true)
                 SchedulePreferences.savePreferredLanguageName(context, "AUTO")
+                SchedulePreferences.setSettingsInitializedLocally(context, false)
                 restoredSettings = true
             }
             SchedulePreferences.saveLastSyncedFirebaseUid(context, uid)
@@ -318,8 +322,11 @@ object FirestoreAppDataSync {
                 }
                 val curProfile = SchedulePreferences.loadStudentRoutineProfile(context)
                 val cloudOnboardingDone = cloudSettingsSnap.getBoolean("onboardingCompleted") ?: false
-                val shouldRestoreFullSettings = (localBooks.isEmpty() && cloudBooks.isNotEmpty()) ||
-                    (!curProfile.onboardingCompleted && cloudOnboardingDone)
+                val localInitialized = SchedulePreferences.isSettingsInitializedLocally(context)
+                val shouldRestoreFullSettings = !localInitialized ||
+                    (localBooks.isEmpty() && cloudBooks.isNotEmpty()) ||
+                    (!curProfile.onboardingCompleted && cloudOnboardingDone) ||
+                    (lastUid != null && lastUid != uid)
                 if (shouldRestoreFullSettings) {
                     val dailyEnabled = cloudSettingsSnap.getBoolean("dailyEnabled") ?: true
                     val alarmStyle = cloudSettingsSnap.getBoolean("alarmStyle") ?: false
@@ -339,6 +346,11 @@ object FirestoreAppDataSync {
                     val langName = cloudSettingsSnap.getString("preferredLanguage")?.takeIf { it in VALID_LANGUAGES }
                     val gender = cloudSettingsSnap.getString("gender")?.lowercase()?.takeIf { it in VALID_GENDERS }.orEmpty()
                     val age = (cloudSettingsSnap.getLong("age") ?: curProfile.age.toLong()).toInt().coerceIn(8, 99)
+                    val cloudStudiedDate = cloudSettingsSnap.getString("studiedSecondsDateKey").orEmpty()
+                    val cloudStudiedSecs = (cloudSettingsSnap.getLong("studiedSecondsToday") ?: 0L).toInt().coerceIn(0, 86_400)
+                    if (cloudStudiedDate.isNotBlank() && cloudStudiedSecs > SchedulePreferences.loadStudiedSecondsForDate(context, cloudStudiedDate)) {
+                        SchedulePreferences.saveStudiedSecondsForDate(context, cloudStudiedDate, cloudStudiedSecs)
+                    }
 
                     val curSettings = SchedulePreferences.loadReminderSettings(context)
                     SchedulePreferences.saveReminderSettings(
@@ -374,6 +386,9 @@ object FirestoreAppDataSync {
                         restoredLanguage = langName
                     }
                     restoredSettings = true
+                } else if (curProfile.onboardingCompleted && !cloudOnboardingDone) {
+                    upsertSettings(context)
+                    backedUpCount++
                 }
             } else {
                 upsertSettings(context)
@@ -438,14 +453,15 @@ object FirestoreAppDataSync {
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
-    private fun buildCoachMessageMap(uid: String, msg: CoachMessageEntity): Map<String, Any> = mapOf(
+    private fun buildCoachMessageMap(uid: String, msg: CoachMessageEntity): Map<String, Any?> = mapOf(
         "userId" to uid,
         "localId" to msg.id,
         "role" to (if (msg.role == "model") "model" else "user"),
         "content" to msg.content.trim().take(16_000),
         "timestampMs" to msg.timestampMs.coerceAtLeast(0L),
+        "planDiffJson" to msg.planDiffJson?.take(30_000),
         "updatedAt" to FieldValue.serverTimestamp()
-    )
+    ).filterValues { it != null }
 
     private fun parsePlanMeta(data: Map<String, Any>?): StudyPlanMetaEntity? {
         if (data == null) return null
@@ -510,7 +526,8 @@ object FirestoreAppDataSync {
             id = localId,
             role = if (data["role"] == "model") "model" else "user",
             content = content,
-            timestampMs = (data["timestampMs"] as? Long) ?: System.currentTimeMillis()
+            timestampMs = (data["timestampMs"] as? Long) ?: System.currentTimeMillis(),
+            planDiffJson = data["planDiffJson"] as? String
         )
     }
 

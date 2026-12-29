@@ -163,7 +163,9 @@ sealed interface CoachReplyState {
 data class FocusTimerState(
     val selectedMinutes: Int = 25,
     val remainingSeconds: Int = 25 * 60,
-    val isRunning: Boolean = false
+    val isRunning: Boolean = false,
+    val endElapsedRealtimeMs: Long = 0L,
+    val remainingMsWhenPaused: Long = 25L * 60L * 1000L
 )
 
 data class StudyUiState(
@@ -199,9 +201,14 @@ data class StudyUiState(
     val coachNotesByMessage: Map<Long, String> = emptyMap(),
     val coachPhotosByMessage: Map<Long, Bitmap> = emptyMap(),
     val coachPlanEditsByMessage: Map<Long, List<String>> = emptyMap(),
+    val coachPlanDiffsByMessage: Map<Long, com.example.data.ai.PlanEditDiff> = emptyMap(),
+    val activePlanDiff: com.example.data.ai.PlanEditDiff? = null,
     val undoableCoachEditMessageId: Long? = null,
     val coachImageGenState: VisualPhotoState = VisualPhotoState.Idle,
     val focusTimer: FocusTimerState = FocusTimerState(),
+    val studiedSecondsToday: Int = 0,
+    val pdfMergeInProgress: Boolean = false,
+    val mergedPdfResult: com.example.data.pdf.MergedPdfResult? = null,
     val statusBanner: String? = null
 ) {
     val hasPlan: Boolean get() = books.isNotEmpty()

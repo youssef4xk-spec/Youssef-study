@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -164,6 +165,7 @@ fun LiquidGlassBackground(
 /**
  * Multi-layered frosted liquid glass card with diagonal specular rim and inner caustic highlight.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LiquidGlassCard(
     modifier: Modifier = Modifier,
@@ -171,13 +173,14 @@ fun LiquidGlassCard(
     accentTint: Color? = null,
     elevated: Boolean = false,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (onClick != null && isPressed) 0.98f else 1f,
+        targetValue = if ((onClick != null || onLongClick != null) && isPressed) 0.98f else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
         label = "card_press_scale"
     )
@@ -238,11 +241,12 @@ fun LiquidGlassCard(
             }
             .border(width = 1.dp, brush = rimBrush, shape = shape)
             .then(
-                if (onClick != null) {
-                    Modifier.clickable(
+                if (onClick != null || onLongClick != null) {
+                    Modifier.combinedClickable(
                         interactionSource = interactionSource,
                         indication = ripple(color = GlacierCyan.copy(alpha = 0.28f)),
-                        onClick = onClick
+                        onClick = { onClick?.invoke() },
+                        onLongClick = onLongClick
                     )
                 } else {
                     Modifier

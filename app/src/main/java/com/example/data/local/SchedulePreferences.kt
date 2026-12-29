@@ -80,6 +80,28 @@ fun formatDailyStudyDuration(totalMinutes: Int): String {
     }
 }
 
+fun formatHoursPerDayLabel(totalMinutes: Int): String {
+    val clamped = totalMinutes.coerceIn(30, 600)
+    val hours = clamped / 60.0
+    return if (clamped % 60 == 0) {
+        "${clamped / 60}h/day"
+    } else {
+        String.format(Locale.US, "%.1fh/day", hours)
+    }
+}
+
+fun formatStudiedElapsed(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return when {
+        h > 0 -> "${h}h ${m}m"
+        m > 0 -> "${m}m ${s}s"
+        else -> "${s}s"
+    }
+}
+
 fun formatShortDate(millis: Long): String {
     val cal = Calendar.getInstance().apply { timeInMillis = millis }
     val month = cal.getDisplayName(Calendar.MONTH, Calendar.SHORT, Locale.getDefault()) ?: ""
@@ -118,6 +140,9 @@ object SchedulePreferences {
     private const val KEY_COACH_CAN_EDIT_PLAN = "coach_can_edit_plan"
     private const val KEY_PREFERRED_LANGUAGE = "preferred_language"
     private const val KEY_LAST_SYNCED_UID = "last_synced_firebase_uid"
+    private const val KEY_SETTINGS_INITIALIZED = "settings_initialized_locally"
+    private const val KEY_STUDIED_DATE_KEY = "studied_seconds_date_key"
+    private const val KEY_STUDIED_SECONDS = "studied_seconds_today"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -151,7 +176,35 @@ object SchedulePreferences {
             "ARABIC", "ENGLISH", "AUTO" -> name.uppercase()
             else -> "AUTO"
         }
-        prefs(context).edit().putString(KEY_PREFERRED_LANGUAGE, safe).apply()
+        prefs(context).edit().putString(KEY_PREFERRED_LANGUAGE, safe).putBoolean(KEY_SETTINGS_INITIALIZED, true).apply()
+    }
+
+    fun isSettingsInitializedLocally(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SETTINGS_INITIALIZED, false)
+
+    fun setSettingsInitializedLocally(context: Context, initialized: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SETTINGS_INITIALIZED, initialized).apply()
+    }
+
+    fun loadStudiedSecondsForDate(context: Context, dateKey: String): Int {
+        val p = prefs(context)
+        val savedDate = p.getString(KEY_STUDIED_DATE_KEY, null)
+        return if (savedDate == dateKey) p.getInt(KEY_STUDIED_SECONDS, 0).coerceIn(0, 86_400) else 0
+    }
+
+    fun loadStudiedSecondsRaw(context: Context): Pair<String, Int> {
+        val p = prefs(context)
+        val today = DailyScheduleEngine.dayKeyFromMillis(System.currentTimeMillis())
+        val savedDate = p.getString(KEY_STUDIED_DATE_KEY, today).orEmpty().ifBlank { today }
+        val secs = p.getInt(KEY_STUDIED_SECONDS, 0).coerceIn(0, 86_400)
+        return if (savedDate == today) savedDate to secs else today to 0
+    }
+
+    fun saveStudiedSecondsForDate(context: Context, dateKey: String, seconds: Int) {
+        prefs(context).edit()
+            .putString(KEY_STUDIED_DATE_KEY, dateKey)
+            .putInt(KEY_STUDIED_SECONDS, seconds.coerceIn(0, 86_400))
+            .apply()
     }
 
     fun loadStudentRoutineProfile(context: Context): StudentRoutineProfile {
@@ -171,6 +224,7 @@ object SchedulePreferences {
             .putString(KEY_GENDER, safeGender)
             .putInt(KEY_AGE, profile.age.coerceIn(8, 99))
             .putBoolean(KEY_ONBOARDING_COMPLETED, profile.onboardingCompleted)
+            .putBoolean(KEY_SETTINGS_INITIALIZED, true)
             .apply()
     }
 
@@ -237,7 +291,10 @@ object SchedulePreferences {
                 }
             )
         }
-        prefs(context).edit().putString(KEY_LESSONS, arr.toString()).apply()
+        prefs(context).edit()
+            .putString(KEY_LESSONS, arr.toString())
+            .putBoolean(KEY_SETTINGS_INITIALIZED, true)
+            .apply()
     }
 
     fun loadReminderSettings(context: Context): ReminderSettings {
@@ -286,6 +343,7 @@ object SchedulePreferences {
             .putInt(KEY_SLEEP_HOUR, settings.sleepHour.coerceIn(0, 23))
             .putInt(KEY_SLEEP_MINUTE, settings.sleepMinute.coerceIn(0, 59))
             .putLong(KEY_STUDY_YEAR_END_MILLIS, settings.studyYearEndDateMillis)
+            .putBoolean(KEY_SETTINGS_INITIALIZED, true)
             .apply()
     }
 
@@ -293,6 +351,6 @@ object SchedulePreferences {
         prefs(context).getBoolean(KEY_COACH_CAN_EDIT_PLAN, true)
 
     fun saveCoachCanEditPlan(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_COACH_CAN_EDIT_PLAN, enabled).apply()
+        prefs(context).edit().putBoolean(KEY_COACH_CAN_EDIT_PLAN, enabled).putBoolean(KEY_SETTINGS_INITIALIZED, true).apply()
     }
 }

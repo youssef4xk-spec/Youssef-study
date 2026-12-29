@@ -108,6 +108,8 @@ service cloud.firestore {
         (!('gender' in data) || (data.gender is string && data.gender in ['', 'male', 'female', 'other'])) &&
         (!('age' in data) || (data.age is int && data.age >= 0 && data.age <= 120)) &&
         (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+        (!('studiedSecondsDateKey' in data) || (data.studiedSecondsDateKey is string && data.studiedSecondsDateKey.size() <= 20)) &&
+        (!('studiedSecondsToday' in data) || (data.studiedSecondsToday is int && data.studiedSecondsToday >= 0 && data.studiedSecondsToday <= 86400)) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -200,6 +202,7 @@ service cloud.firestore {
         data.content.size() <= 16000 &&
         data.timestampMs is int &&
         data.timestampMs >= 0 &&
+        (!('planDiffJson' in data) || data.planDiffJson == null || (data.planDiffJson is string && data.planDiffJson.size() <= 30000)) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -242,7 +245,7 @@ service cloud.firestore {
         allow create, update: if isValidId(userId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'wakeUpAlarmEnabled', 'wakeUpHour', 'wakeUpMinute', 'sleepAlarmEnabled', 'sleepHour', 'sleepMinute', 'studyYearEndDateMillis', 'gender', 'age', 'onboardingCompleted', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'wakeUpAlarmEnabled', 'wakeUpHour', 'wakeUpMinute', 'sleepAlarmEnabled', 'sleepHour', 'sleepMinute', 'studyYearEndDateMillis', 'gender', 'age', 'onboardingCompleted', 'studiedSecondsDateKey', 'studiedSecondsToday', 'updatedAt']) &&
           isValidSettings(incoming(), userId);
       }
 
@@ -290,7 +293,7 @@ service cloud.firestore {
           isValidId(messageId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'localId', 'role', 'content', 'timestampMs', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'localId', 'role', 'content', 'timestampMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'localId', 'role', 'content', 'timestampMs', 'planDiffJson', 'updatedAt']) &&
           isValidCoachMessage(incoming(), userId);
       }
     }

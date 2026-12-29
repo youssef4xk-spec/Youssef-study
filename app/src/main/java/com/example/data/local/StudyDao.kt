@@ -33,6 +33,9 @@ interface StudyDao {
     @Query("DELETE FROM study_books WHERE id = :bookId")
     suspend fun deleteBookById(bookId: Long)
 
+    @Query("UPDATE study_books SET localFilePath = :path WHERE id = :bookId")
+    suspend fun updateBookLocalFilePath(bookId: Long, path: String?)
+
     @Query("SELECT * FROM study_tasks ORDER BY weekNumber ASC, id ASC")
     fun observeAllTasks(): Flow<List<StudyTaskEntity>>
 

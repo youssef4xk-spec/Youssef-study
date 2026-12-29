@@ -250,7 +250,7 @@ class StudyAiService {
         subjectHint: String,
         goalNote: String,
         totalWeeks: Int,
-        hoursPerWeek: Int,
+        dailyStudyMinutes: Int,
         language: StudyLanguage,
         existingMeta: StudyPlanMetaEntity?,
         existingBooks: List<StudyBookEntity>,
@@ -263,6 +263,9 @@ class StudyAiService {
         val isMultiPdf = pdfs.size > 1
         val isMerge = existingBooks.isNotEmpty()
         val safeTotalWeeks = totalWeeks.coerceIn(12, 52)
+        val safeDailyMinutes = dailyStudyMinutes.coerceIn(30, 600)
+        val derivedHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(4, 70)
+        val dailyHoursLabel = com.example.data.local.formatHoursPerDayLabel(safeDailyMinutes)
         val term1End = (safeTotalWeeks * 0.34).toInt().coerceAtLeast(1)
         val term2End = (safeTotalWeeks * 0.68).toInt().coerceAtLeast(term1End + 1)
         val term3End = (safeTotalWeeks * 0.89).toInt().coerceAtLeast(term2End + 1)
@@ -335,7 +338,7 @@ class StudyAiService {
               * TERM_2: weeks ${term1End + 1} to $term2End
               * TERM_3: weeks ${term2End + 1} to $term3End
               * REVIEW: weeks ${term3End + 1} to $safeTotalWeeks (spaced repetition, mock exams, consolidation)
-            - Target weekly study time: about $hoursPerWeek hours/week across all subjects.
+            - Target daily study time: $dailyHoursLabel across all subjects (~$derivedHoursPerWeek hours/week). Keep individual task durations well-sized for the daily budget.
             - Language directive: ${languagePlanRule(language)}
 
             Generate $sessionRange high-value, concrete study sessions covering real chapters/topics across ${if (isMultiPdf) "all attached PDFs" else "the PDF"} in logical learning order, including LEARN, PRACTICE, REVIEW, and MILESTONE sessions.
@@ -404,7 +407,7 @@ class StudyAiService {
             throw IllegalStateException("AI returned an empty study plan. Please try again.")
         }
 
-        return parseGeneratedPlan(jsonText, pdfs, subjectHint, safeTotalWeeks, hoursPerWeek, existingBooks)
+        return parseGeneratedPlan(jsonText, pdfs, subjectHint, safeTotalWeeks, derivedHoursPerWeek, existingBooks)
     }
 
     private fun parseGeneratedPlan(

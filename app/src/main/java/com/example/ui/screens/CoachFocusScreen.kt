@@ -104,6 +104,7 @@ fun CoachFocusScreen(
     onToggleWebSearch: () -> Unit,
     onToggleCanEditPlan: () -> Unit,
     onUndoCoachEdit: () -> Unit,
+    onViewPlanChanges: (com.example.data.ai.PlanEditDiff) -> Unit,
     onAttachPhoto: (Uri) -> Unit,
     onClearPendingPhoto: () -> Unit,
     onGenerateCoachPhoto: (String) -> Unit,
@@ -209,6 +210,11 @@ fun CoachFocusScreen(
                             strokeWidth = 10.dp,
                             label = formattedTime,
                             subLabel = if (timer.isRunning) "FOCUSING" else "READY"
+                        )
+
+                        GlassBadge(
+                            text = "STUDIED TODAY: ${com.example.data.local.formatStudiedElapsed(state.studiedSecondsToday)}",
+                            accent = AuroraMint
                         )
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,6 +353,7 @@ fun CoachFocusScreen(
                 val note = state.coachNotesByMessage[message.id]
                 val generatedPhoto = state.coachPhotosByMessage[message.id]
                 val planEdits = state.coachPlanEditsByMessage[message.id].orEmpty()
+                val planDiff = state.coachPlanDiffsByMessage[message.id]
                 val canUndoThis = state.undoableCoachEditMessageId == message.id
 
                 Row(
@@ -443,6 +450,15 @@ fun CoachFocusScreen(
                                             }
                                         }
                                     }
+                                }
+                                if (planDiff != null && planDiff.entries.isNotEmpty()) {
+                                    LiquidGlassSecondaryButton(
+                                        text = "View Plan Changes",
+                                        icon = Icons.Rounded.EditCalendar,
+                                        onClick = { onViewPlanChanges(planDiff) },
+                                        testTag = "coach_view_changes_button",
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                                 if (generatedPhoto != null) {
                                     Image(

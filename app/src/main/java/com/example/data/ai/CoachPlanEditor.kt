@@ -21,6 +21,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val PLAN_EDIT_TAG = "CoachPlanEditor"
@@ -64,13 +65,111 @@ data class PlanEditDecision(
     val operations: List<PlanEditOperation>
 )
 
+enum class PlanDiffKind {
+    ADDED,
+    UPDATED,
+    REMOVED,
+    META,
+    DAILY_GOAL
+}
+
+data class PlanFieldDiff(
+    val label: String,
+    val before: String,
+    val after: String
+)
+
+data class PlanEditDiffEntry(
+    val kind: PlanDiffKind,
+    val title: String,
+    val subtitle: String = "",
+    val fieldChanges: List<PlanFieldDiff> = emptyList()
+)
+
+data class PlanEditDiff(
+    val summary: String,
+    val entries: List<PlanEditDiffEntry>
+) {
+    val addedCount: Int get() = entries.count { it.kind == PlanDiffKind.ADDED }
+    val updatedCount: Int get() = entries.count { it.kind == PlanDiffKind.UPDATED || it.kind == PlanDiffKind.META || it.kind == PlanDiffKind.DAILY_GOAL }
+    val removedCount: Int get() = entries.count { it.kind == PlanDiffKind.REMOVED }
+
+    fun toJson(): String {
+        val root = JSONObject()
+        root.put("summary", summary)
+        val arr = JSONArray()
+        entries.take(60).forEach { e ->
+            val obj = JSONObject()
+            obj.put("kind", e.kind.name)
+            obj.put("title", e.title.take(140))
+            obj.put("subtitle", e.subtitle.take(180))
+            val fields = JSONArray()
+            e.fieldChanges.take(12).forEach { f ->
+                fields.put(
+                    JSONObject().apply {
+                        put("label", f.label.take(40))
+                        put("before", f.before.take(120))
+                        put("after", f.after.take(120))
+                    }
+                )
+            }
+            obj.put("fields", fields)
+            arr.put(obj)
+        }
+        root.put("entries", arr)
+        return root.toString()
+    }
+
+    companion object {
+        fun fromJson(raw: String?): PlanEditDiff? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            return runCatching {
+                val root = JSONObject(clean)
+                val summary = root.optString("summary", "")
+                val arr = root.optJSONArray("entries") ?: return@runCatching null
+                val list = mutableListOf<PlanEditDiffEntry>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val kind = PlanDiffKind.entries.firstOrNull { it.name == o.optString("kind") }
+                        ?: PlanDiffKind.UPDATED
+                    val fieldsArr = o.optJSONArray("fields")
+                    val fieldList = mutableListOf<PlanFieldDiff>()
+                    if (fieldsArr != null) {
+                        for (j in 0 until fieldsArr.length()) {
+                            val fo = fieldsArr.optJSONObject(j) ?: continue
+                            fieldList.add(
+                                PlanFieldDiff(
+                                    label = fo.optString("label"),
+                                    before = fo.optString("before"),
+                                    after = fo.optString("after")
+                                )
+                            )
+                        }
+                    }
+                    list.add(
+                        PlanEditDiffEntry(
+                            kind = kind,
+                            title = o.optString("title"),
+                            subtitle = o.optString("subtitle"),
+                            fieldChanges = fieldList
+                        )
+                    )
+                }
+                if (list.isEmpty()) null else PlanEditDiff(summary = summary, entries = list)
+            }.getOrNull()
+        }
+    }
+}
+
 data class AppliedPlanEditPlan(
     val updatedMeta: StudyPlanMetaEntity?,
     val updatedDailyStudyMinutes: Int?,
     val tasksToInsert: List<StudyTaskEntity>,
     val tasksToUpdate: List<StudyTaskEntity>,
     val taskIdsToDelete: List<Long>,
-    val changeSummaries: List<String>
+    val changeSummaries: List<String>,
+    val diff: PlanEditDiff = PlanEditDiff("", emptyList())
 )
 
 /**
@@ -406,6 +505,9 @@ class CoachPlanEditor {
             val deletedIds = linkedSetOf<Long>()
             val inserts = mutableListOf<StudyTaskEntity>()
             val summaries = mutableListOf<String>()
+            val diffEntries = mutableListOf<PlanEditDiffEntry>()
+            val updatedDiffByTaskId = linkedMapOf<Long, PlanEditDiffEntry>()
+            val initialTasksById = currentTasks.associateBy { it.id }
 
             // Apply meta changes first so totalWeeks bounds are up to date for task moves/inserts
             val orderedOps = operations.sortedBy { if (it.action == PlanEditAction.UPDATE_PLAN_META) 0 else 1 }
@@ -437,6 +539,19 @@ class CoachPlanEditor {
                                 val mins = newDaily % 60
                                 val formatted = if (mins > 0) "${hrs}h ${mins}m" else "${hrs}h"
                                 summaries.add("Updated daily study target to $formatted/day")
+                                val oldStr = currentDailyStudyMinutes?.let { old ->
+                                    val oh = old / 60
+                                    val om = old % 60
+                                    if (om > 0) "${oh}h ${om}m/day" else "${oh}h/day"
+                                } ?: "Unset"
+                                diffEntries.add(
+                                    PlanEditDiffEntry(
+                                        kind = PlanDiffKind.DAILY_GOAL,
+                                        title = "Daily Study Target",
+                                        subtitle = "Updated your daily budget",
+                                        fieldChanges = listOf(PlanFieldDiff("Daily Goal", oldStr, "$formatted/day"))
+                                    )
+                                )
                             }
                         }
 
@@ -464,6 +579,19 @@ class CoachPlanEditor {
                             if (newHours != base.targetHoursPerWeek) parts.add("$newHours hrs/week")
                             if (newSummary != base.strategySummary) parts.add("strategy updated")
                             summaries.add("Updated plan: ${parts.joinToString(", ")}")
+                            val metaFields = mutableListOf<PlanFieldDiff>()
+                            if (newTitle != base.yearTitle) metaFields.add(PlanFieldDiff("Title", base.yearTitle, newTitle))
+                            if (newWeeks != base.totalWeeks) metaFields.add(PlanFieldDiff("Weeks", "${base.totalWeeks}w", "${newWeeks}w"))
+                            if (newHours != base.targetHoursPerWeek) metaFields.add(PlanFieldDiff("Weekly Target", "${base.targetHoursPerWeek}h", "${newHours}h"))
+                            if (newSummary != base.strategySummary) metaFields.add(PlanFieldDiff("Strategy", base.strategySummary.take(60), newSummary.take(60)))
+                            diffEntries.add(
+                                PlanEditDiffEntry(
+                                    kind = PlanDiffKind.META,
+                                    title = "Study Plan Settings",
+                                    subtitle = newTitle,
+                                    fieldChanges = metaFields
+                                )
+                            )
                         }
                     }
 
@@ -498,6 +626,18 @@ class CoachPlanEditor {
                         )
                         inserts.add(newTask)
                         summaries.add("Added \"${newTask.title}\" (W$week, ${mins}m)")
+                        diffEntries.add(
+                            PlanEditDiffEntry(
+                                kind = PlanDiffKind.ADDED,
+                                title = newTask.title,
+                                subtitle = "${newTask.subject} • ${newTask.chapterName}",
+                                fieldChanges = listOf(
+                                    PlanFieldDiff("Week", "—", "W$week ($term)"),
+                                    PlanFieldDiff("Duration", "—", "${mins} min"),
+                                    PlanFieldDiff("Type", "—", "$type • $priority")
+                                )
+                            )
+                        )
                     }
 
                     PlanEditAction.UPDATE_TASK -> {
@@ -537,6 +677,23 @@ class CoachPlanEditor {
                             if (updated.term != existing.term) changes.add(updated.term)
                             val detail = if (changes.isNotEmpty()) " (${changes.joinToString(", ")})" else ""
                             summaries.add("Updated \"${updated.title}\"$detail")
+                            val orig = initialTasksById[id] ?: existing
+                            val fDiffs = mutableListOf<PlanFieldDiff>()
+                            if (updated.title != orig.title) fDiffs.add(PlanFieldDiff("Title", orig.title, updated.title))
+                            if (updated.weekNumber != orig.weekNumber) fDiffs.add(PlanFieldDiff("Week", "W${orig.weekNumber}", "W${updated.weekNumber}"))
+                            if (updated.estimatedMinutes != orig.estimatedMinutes) fDiffs.add(PlanFieldDiff("Duration", "${orig.estimatedMinutes}m", "${updated.estimatedMinutes}m"))
+                            if (updated.isCompleted != orig.isCompleted) fDiffs.add(PlanFieldDiff("Status", if (orig.isCompleted) "Done" else "Pending", if (updated.isCompleted) "Done" else "Pending"))
+                            if (updated.priority != orig.priority) fDiffs.add(PlanFieldDiff("Priority", orig.priority, updated.priority))
+                            if (updated.taskType != orig.taskType) fDiffs.add(PlanFieldDiff("Type", orig.taskType, updated.taskType))
+                            if (updated.term != orig.term) fDiffs.add(PlanFieldDiff("Term", orig.term, updated.term))
+                            if (updated.chapterName != orig.chapterName) fDiffs.add(PlanFieldDiff("Chapter", orig.chapterName, updated.chapterName))
+                            if (updated.description != orig.description) fDiffs.add(PlanFieldDiff("Notes", orig.description.take(50), updated.description.take(50)))
+                            updatedDiffByTaskId[id] = PlanEditDiffEntry(
+                                kind = PlanDiffKind.UPDATED,
+                                title = updated.title,
+                                subtitle = "${updated.subject} • W${updated.weekNumber}",
+                                fieldChanges = fDiffs
+                            )
                         }
                     }
 
@@ -545,8 +702,20 @@ class CoachPlanEditor {
                         val id = existing.id
                         taskMap.remove(id)
                         updatedIds.remove(id)
+                        updatedDiffByTaskId.remove(id)
                         deletedIds.add(id)
                         summaries.add("Removed \"${existing.title}\" (W${existing.weekNumber})")
+                        diffEntries.add(
+                            PlanEditDiffEntry(
+                                kind = PlanDiffKind.REMOVED,
+                                title = existing.title,
+                                subtitle = "${existing.subject} • W${existing.weekNumber}",
+                                fieldChanges = listOf(
+                                    PlanFieldDiff("Week", "W${existing.weekNumber}", "Removed"),
+                                    PlanFieldDiff("Duration", "${existing.estimatedMinutes}m", "—")
+                                )
+                            )
+                        )
                     }
 
                     PlanEditAction.MOVE_WEEK_TASKS -> {
@@ -565,6 +734,16 @@ class CoachPlanEditor {
                             val nextTerm = inferTerm(to, effectiveTotalWeeks())
                             taskMap[id] = task.copy(weekNumber = to, term = nextTerm)
                             updatedIds.add(id)
+                            val orig = initialTasksById[id] ?: task
+                            val moveFields = mutableListOf<PlanFieldDiff>()
+                            if (orig.weekNumber != to) moveFields.add(PlanFieldDiff("Week", "W${orig.weekNumber}", "W$to"))
+                            if (orig.term != nextTerm) moveFields.add(PlanFieldDiff("Term", orig.term, nextTerm))
+                            updatedDiffByTaskId[id] = PlanEditDiffEntry(
+                                kind = PlanDiffKind.UPDATED,
+                                title = task.title,
+                                subtitle = "${task.subject} • Moved",
+                                fieldChanges = moveFields
+                            )
                             movedCount++
                         }
                         if (movedCount > 0) {
@@ -575,13 +754,17 @@ class CoachPlanEditor {
                 }
             }
 
+            val allDiffEntries = diffEntries + updatedDiffByTaskId.values
+            val diffSummary = "${allDiffEntries.size} change${if (allDiffEntries.size == 1) "" else "s"} applied to your plan"
+
             return AppliedPlanEditPlan(
                 updatedMeta = if (metaChanged) nextMeta else null,
                 updatedDailyStudyMinutes = nextDailyMinutes,
                 tasksToInsert = inserts,
                 tasksToUpdate = updatedIds.mapNotNull { taskMap[it] },
                 taskIdsToDelete = deletedIds.toList(),
-                changeSummaries = summaries
+                changeSummaries = summaries,
+                diff = PlanEditDiff(summary = diffSummary, entries = allDiffEntries)
             )
         }
 

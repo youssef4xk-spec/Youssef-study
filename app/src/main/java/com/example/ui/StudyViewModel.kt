@@ -9,9 +9,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.auth.FirestoreAppDataSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
+import android.os.SystemClock
 import com.example.data.ai.CoachPlanEditor
+import com.example.data.ai.PlanEditDiff
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
+import com.example.data.local.DailyScheduleEngine
 import com.example.data.local.ReminderSettings
 import com.example.data.local.SchedulePreferences
 import com.example.data.local.StudentRoutineProfile
@@ -40,8 +43,15 @@ import com.example.firebase.forceRefreshAppCheckToken
 import com.example.firebase.formatAiErrorMessage
 import com.example.firebase.isAppCheckError
 import com.google.firebase.FirebaseApp
+import java.io.File
 
 private const val TAG = "StudyViewModel"
+
+private data class CoachEditSnapshot(
+    val meta: StudyPlanMetaEntity?,
+    val tasks: List<StudyTaskEntity>,
+    val maxDailyStudyMinutes: Int
+)
 
 class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StudyRepository(StudyDatabase.getInstance(application).studyDao())
@@ -53,7 +63,9 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
 
     private var timerJob: Job? = null
-    private var lastCoachEditSnapshot: Pair<StudyPlanMetaEntity?, List<StudyTaskEntity>>? = null
+    private var timerSessionStartElapsedMs: Long = 0L
+    private var timerLastCommittedSeconds: Long = 0L
+    private var lastCoachEditSnapshot: CoachEditSnapshot? = null
 
     init {
         val loadedLessons = SchedulePreferences.loadTeacherLessons(application)
@@ -62,13 +74,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         val loadedCoachCanEdit = SchedulePreferences.loadCoachCanEditPlan(application)
         val loadedLangName = SchedulePreferences.loadPreferredLanguageName(application)
         val loadedLang = StudyLanguage.entries.firstOrNull { it.name == loadedLangName } ?: StudyLanguage.AUTO
+        val todayKey = DailyScheduleEngine.dayKeyFromMillis(System.currentTimeMillis())
+        val loadedStudiedToday = SchedulePreferences.loadStudiedSecondsForDate(application, todayKey)
         _uiState.update {
             it.copy(
                 teacherLessons = loadedLessons,
                 reminderSettings = loadedSettings,
                 studentProfile = loadedProfile,
                 coachCanEditPlan = loadedCoachCanEdit,
-                preferredLanguage = loadedLang
+                preferredLanguage = loadedLang,
+                studiedSecondsToday = loadedStudiedToday
             )
         }
         runCatching { StudyReminderScheduler.rescheduleAll(application) }
@@ -95,7 +110,28 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.coachMessages.collect { messages ->
-                _uiState.update { it.copy(coachMessages = messages) }
+                _uiState.update { current ->
+                    val hydratedDiffs = current.coachPlanDiffsByMessage.toMutableMap()
+                    val hydratedEdits = current.coachPlanEditsByMessage.toMutableMap()
+                    messages.forEach { msg ->
+                        if (msg.planDiffJson != null && !hydratedDiffs.containsKey(msg.id)) {
+                            val parsed = PlanEditDiff.fromJson(msg.planDiffJson)
+                            if (parsed != null && parsed.entries.isNotEmpty()) {
+                                hydratedDiffs[msg.id] = parsed
+                                if (!hydratedEdits.containsKey(msg.id)) {
+                                    hydratedEdits[msg.id] = parsed.entries.map { entry ->
+                                        entry.subtitle.ifBlank { entry.title }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    current.copy(
+                        coachMessages = messages,
+                        coachPlanDiffsByMessage = hydratedDiffs,
+                        coachPlanEditsByMessage = hydratedEdits
+                    )
+                }
             }
         }
     }
@@ -159,13 +195,16 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val lang = outcome.restoredLanguageName?.let { name ->
                     StudyLanguage.entries.firstOrNull { it.name == name }
                 }
+                val todayKey = DailyScheduleEngine.dayKeyFromMillis(System.currentTimeMillis())
+                val studiedToday = SchedulePreferences.loadStudiedSecondsForDate(getApplication(), todayKey)
                 _uiState.update { current ->
                     current.copy(
                         teacherLessons = lessons,
                         reminderSettings = settings,
                         studentProfile = latestProfile,
                         coachCanEditPlan = canEdit,
-                        preferredLanguage = lang ?: current.preferredLanguage
+                        preferredLanguage = lang ?: current.preferredLanguage,
+                        studiedSecondsToday = studiedToday
                     )
                 }
                 runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
@@ -298,17 +337,35 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
+    fun openPlanDiff(diff: PlanEditDiff) {
+        _uiState.update { it.copy(activePlanDiff = diff) }
+    }
+
+    fun dismissPlanDiff() {
+        _uiState.update { it.copy(activePlanDiff = null) }
+    }
+
+    fun showStatusMessage(message: String) {
+        _uiState.update { it.copy(statusBanner = message) }
+    }
+
     fun undoLastCoachPlanEdit() {
         val snapshot = lastCoachEditSnapshot ?: return
         viewModelScope.launch {
             try {
-                repository.restorePlanSnapshot(snapshot.first, snapshot.second)
+                repository.restorePlanSnapshot(snapshot.meta, snapshot.tasks)
+                val restoredSettings = _uiState.value.reminderSettings.copy(
+                    maxDailyStudyMinutes = snapshot.maxDailyStudyMinutes.coerceIn(30, 600)
+                )
+                SchedulePreferences.saveReminderSettings(getApplication(), restoredSettings)
                 lastCoachEditSnapshot = null
                 runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
-                snapshot.first?.let { FirestoreAppDataSync.upsertPlanMeta(getApplication(), it) }
+                snapshot.meta?.let { FirestoreAppDataSync.upsertPlanMeta(getApplication(), it) }
+                FirestoreAppDataSync.upsertSettings(getApplication())
                 FirestoreAppDataSync.replaceAllTasks(getApplication(), repository.getTasksSnapshot())
                 _uiState.update {
                     it.copy(
+                        reminderSettings = restoredSettings,
                         undoableCoachEditMessageId = null,
                         statusBanner = "Undid the last AI Coach plan edit."
                     )
@@ -549,7 +606,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         subjectHint: String,
         goalNote: String,
         totalWeeks: Int,
-        hoursPerWeek: Int
+        dailyStudyMinutes: Int
     ) {
         val pdfs = _uiState.value.selectedPdfs
         if (pdfs.isEmpty()) {
@@ -569,6 +626,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         val currentBooks = _uiState.value.books
         val isMerge = currentBooks.isNotEmpty()
         val isMultiPdf = pdfs.size > 1
+        val safeDailyMinutes = dailyStudyMinutes.coerceIn(30, 600)
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -597,7 +655,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         subjectHint = subjectHint,
                         goalNote = goalNote,
                         totalWeeks = totalWeeks,
-                        hoursPerWeek = hoursPerWeek,
+                        dailyStudyMinutes = safeDailyMinutes,
                         language = _uiState.value.preferredLanguage,
                         existingMeta = existingMeta,
                         existingBooks = currentBooks,
@@ -617,17 +675,54 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
+                // Keep user's daily study budget synced with their PDF sheet choice
+                if (_uiState.value.reminderSettings.maxDailyStudyMinutes != safeDailyMinutes) {
+                    val updatedSettings = _uiState.value.reminderSettings.copy(
+                        maxDailyStudyMinutes = safeDailyMinutes
+                    )
+                    SchedulePreferences.saveReminderSettings(getApplication(), updatedSettings)
+                    _uiState.update { it.copy(reminderSettings = updatedSettings) }
+                    FirestoreAppDataSync.upsertSettings(getApplication())
+                }
+
                 val meta = StudyPlanMetaEntity(
                     id = 1,
                     yearTitle = generated.yearTitle,
                     strategySummary = generated.strategySummary,
                     totalWeeks = totalWeeks.coerceIn(12, 52),
-                    targetHoursPerWeek = generated.targetHoursPerWeek
+                    targetHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(4, 70)
                 )
                 val storedFileName = if (pdfs.size == 1) {
                     pdfs.first().fileName
                 } else {
                     "${pdfs.first().fileName} (+${pdfs.size - 1} more)"
+                }
+                // Save PDF file locally so the user can open and merge it later via long-press
+                val savedLocalPath: String? = if (pdfs.size == 1) {
+                    val bytes = pdfs.first().pdfBytes
+                    if (bytes != null) {
+                        PdfHelper.savePdfBytesToLibrary(getApplication(), bytes, pdfs.first().fileName)
+                    } else null
+                } else {
+                    val tempSources = mutableListOf<File>()
+                    try {
+                        pdfs.forEachIndexed { idx, payload ->
+                            val b = payload.pdfBytes ?: return@forEachIndexed
+                            val f = File(getApplication<Application>().cacheDir, "upload_tmp_${System.currentTimeMillis()}_$idx.pdf")
+                            f.writeBytes(b)
+                            tempSources.add(f)
+                        }
+                        if (tempSources.size >= 2) {
+                            PdfHelper.mergePdfFiles(getApplication(), tempSources, generated.bookTitle)
+                                .getOrNull()?.filePath
+                        } else {
+                            tempSources.firstOrNull()?.let { first ->
+                                PdfHelper.savePdfBytesToLibrary(getApplication(), first.readBytes(), pdfs.first().fileName)
+                            }
+                        }
+                    } finally {
+                        tempSources.forEach { runCatching { it.delete() } }
+                    }
                 }
                 val book = StudyBookEntity(
                     title = generated.bookTitle,
@@ -637,7 +732,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     pageCount = pdfs.sumOf { it.pageCount },
                     summary = generated.bookSummary,
                     chapterCount = generated.chapterCount,
-                    accentKey = generated.accentKey
+                    accentKey = generated.accentKey,
+                    localFilePath = savedLocalPath
                 )
 
                 val savedBookId = repository.saveGeneratedPlan(
@@ -704,6 +800,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             val taskIdsToRemove = repository.getTasksSnapshot()
                 .filter { it.bookId == book.id }
                 .map { it.id }
+            PdfHelper.deleteLocalPdf(book.localFilePath)
             repository.deleteBook(book.id)
             FirestoreAppDataSync.deleteBookAndTasks(getApplication(), book.id, taskIdsToRemove)
             if (repository.getBooksSnapshot().isEmpty()) {
@@ -713,6 +810,69 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(statusBanner = "Removed \"${book.title}\" and its sessions from your plan.")
             }
         }
+    }
+
+    fun mergeLibraryBooks(books: List<StudyBookEntity>, outputTitle: String) {
+        val files = books.mapNotNull { book ->
+            book.localFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+        }.filter { it.exists() && it.length() > 0L }
+        if (files.size < 2) {
+            _uiState.update {
+                it.copy(statusBanner = "Select at least 2 books stored on this device to merge them.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pdfMergeInProgress = true) }
+            val result = PdfHelper.mergePdfFiles(getApplication(), files, outputTitle)
+            result.onSuccess { merged ->
+                _uiState.update {
+                    it.copy(
+                        pdfMergeInProgress = false,
+                        mergedPdfResult = merged,
+                        statusBanner = "Merged ${files.size} PDFs into \"${merged.fileName}\" (${merged.pageCount} pages)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        pdfMergeInProgress = false,
+                        statusBanner = err.message ?: "Failed to merge selected PDFs."
+                    )
+                }
+            }
+        }
+    }
+
+    fun mergeDevicePdfUris(uris: List<Uri>, outputTitle: String) {
+        if (uris.size < 2) {
+            _uiState.update { it.copy(statusBanner = "Select at least 2 PDF files to merge.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(pdfMergeInProgress = true) }
+            val result = PdfHelper.mergePdfUris(getApplication(), uris, outputTitle)
+            result.onSuccess { merged ->
+                _uiState.update {
+                    it.copy(
+                        pdfMergeInProgress = false,
+                        mergedPdfResult = merged,
+                        statusBanner = "Merged ${uris.size} PDFs into \"${merged.fileName}\" (${merged.pageCount} pages)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        pdfMergeInProgress = false,
+                        statusBanner = err.message ?: "Failed to merge device PDFs."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissMergedPdfResult() {
+        _uiState.update { it.copy(mergedPdfResult = null) }
     }
 
     fun openTaskDetail(task: StudyTaskEntity) {
@@ -1105,7 +1265,11 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                 currentDailyStudyMinutes = state.reminderSettings.maxDailyStudyMinutes
                             )
                             if (plan.changeSummaries.isNotEmpty()) {
-                                lastCoachEditSnapshot = currentMeta to currentTasks
+                                lastCoachEditSnapshot = CoachEditSnapshot(
+                                    meta = currentMeta,
+                                    tasks = currentTasks,
+                                    maxDailyStudyMinutes = state.reminderSettings.maxDailyStudyMinutes
+                                )
                                 plan.updatedMeta?.let {
                                     repository.upsertPlanMeta(it)
                                     FirestoreAppDataSync.upsertPlanMeta(getApplication(), it)
@@ -1135,17 +1299,28 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                 val confirmation = decision.replyMessage.ifBlank {
                                     "Done! I updated your study plan (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
                                 }
-                                val msgId = repository.addCoachMessage("model", confirmation)
+                                val diffJson = plan.diff.takeIf { it.entries.isNotEmpty() }?.toJson()
+                                val msgId = repository.addCoachMessage("model", confirmation, planDiffJson = diffJson)
                                 if (msgId > 0L) {
                                     FirestoreAppDataSync.upsertCoachMessage(
                                         getApplication(),
-                                        com.example.data.local.CoachMessageEntity(id = msgId, role = "model", content = confirmation)
+                                        com.example.data.local.CoachMessageEntity(
+                                            id = msgId,
+                                            role = "model",
+                                            content = confirmation,
+                                            planDiffJson = diffJson
+                                        )
                                     )
                                 }
                                 _uiState.update { current ->
                                     current.copy(
                                         coachReplyState = CoachReplyState.Idle,
                                         coachPlanEditsByMessage = current.coachPlanEditsByMessage + (msgId to plan.changeSummaries),
+                                        coachPlanDiffsByMessage = if (plan.diff.entries.isNotEmpty()) {
+                                            current.coachPlanDiffsByMessage + (msgId to plan.diff)
+                                        } else {
+                                            current.coachPlanDiffsByMessage
+                                        },
                                         undoableCoachEditMessageId = msgId,
                                         statusBanner = "Plan updated by AI Coach (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
                                     )
@@ -1261,14 +1436,39 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun commitActiveTimerElapsed(syncToCloud: Boolean) {
+        if (timerSessionStartElapsedMs <= 0L) return
+        val elapsedTotalSec = ((SystemClock.elapsedRealtime() - timerSessionStartElapsedMs) / 1000L).coerceAtLeast(0L)
+        val deltaSec = (elapsedTotalSec - timerLastCommittedSeconds).coerceAtLeast(0L).toInt()
+        if (deltaSec > 0) {
+            timerLastCommittedSeconds += deltaSec
+            val todayKey = DailyScheduleEngine.dayKeyFromMillis(System.currentTimeMillis())
+            val prev = SchedulePreferences.loadStudiedSecondsForDate(getApplication(), todayKey)
+            val updated = (prev + deltaSec).coerceAtMost(86_400)
+            SchedulePreferences.saveStudiedSecondsForDate(getApplication(), todayKey, updated)
+            _uiState.update { it.copy(studiedSecondsToday = updated) }
+            if (syncToCloud) {
+                viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
+            }
+        }
+    }
+
     fun setFocusMinutes(minutes: Int) {
+        if (_uiState.value.focusTimer.isRunning) {
+            commitActiveTimerElapsed(syncToCloud = true)
+        }
         timerJob?.cancel()
+        timerSessionStartElapsedMs = 0L
+        timerLastCommittedSeconds = 0L
+        val safeMins = minutes.coerceIn(1, 180)
         _uiState.update {
             it.copy(
                 focusTimer = FocusTimerState(
-                    selectedMinutes = minutes,
-                    remainingSeconds = minutes * 60,
-                    isRunning = false
+                    selectedMinutes = safeMins,
+                    remainingSeconds = safeMins * 60,
+                    isRunning = false,
+                    endElapsedRealtimeMs = 0L,
+                    remainingMsWhenPaused = safeMins * 60L * 1000L
                 )
             )
         }
@@ -1277,23 +1477,80 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFocusTimer() {
         val current = _uiState.value.focusTimer
         if (current.isRunning) {
+            val remainingMs = (current.endElapsedRealtimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            commitActiveTimerElapsed(syncToCloud = true)
             timerJob?.cancel()
-            _uiState.update { it.copy(focusTimer = current.copy(isRunning = false)) }
+            timerSessionStartElapsedMs = 0L
+            timerLastCommittedSeconds = 0L
+            _uiState.update {
+                it.copy(
+                    focusTimer = current.copy(
+                        remainingSeconds = ((remainingMs + 999L) / 1000L).toInt(),
+                        remainingMsWhenPaused = remainingMs,
+                        endElapsedRealtimeMs = 0L,
+                        isRunning = false
+                    )
+                )
+            }
         } else {
-            val startSeconds = if (current.remainingSeconds <= 0) current.selectedMinutes * 60 else current.remainingSeconds
-            _uiState.update { it.copy(focusTimer = current.copy(remainingSeconds = startSeconds, isRunning = true)) }
+            val baseRemainingMs = if (current.remainingMsWhenPaused > 0L) {
+                current.remainingMsWhenPaused
+            } else {
+                current.selectedMinutes * 60L * 1000L
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val endElapsed = nowElapsed + baseRemainingMs
+            timerSessionStartElapsedMs = nowElapsed
+            timerLastCommittedSeconds = 0L
+            _uiState.update {
+                it.copy(
+                    focusTimer = current.copy(
+                        remainingSeconds = ((baseRemainingMs + 999L) / 1000L).toInt(),
+                        endElapsedRealtimeMs = endElapsed,
+                        remainingMsWhenPaused = baseRemainingMs,
+                        isRunning = true
+                    )
+                )
+            }
             timerJob?.cancel()
             timerJob = viewModelScope.launch {
-                while (_uiState.value.focusTimer.isRunning && _uiState.value.focusTimer.remainingSeconds > 0) {
-                    delay(1000L)
-                    _uiState.update { state ->
-                        val next = (state.focusTimer.remainingSeconds - 1).coerceAtLeast(0)
-                        state.copy(
-                            focusTimer = state.focusTimer.copy(
-                                remainingSeconds = next,
-                                isRunning = next > 0
+                var ticksSinceSync = 0
+                while (_uiState.value.focusTimer.isRunning) {
+                    delay(250L)
+                    val remainingMs = (_uiState.value.focusTimer.endElapsedRealtimeMs - SystemClock.elapsedRealtime())
+                        .coerceAtLeast(0L)
+                    val displaySeconds = ((remainingMs + 999L) / 1000L).toInt()
+                    ticksSinceSync++
+                    if (remainingMs <= 0L) {
+                        commitActiveTimerElapsed(syncToCloud = true)
+                        timerSessionStartElapsedMs = 0L
+                        timerLastCommittedSeconds = 0L
+                        _uiState.update { state ->
+                            state.copy(
+                                focusTimer = state.focusTimer.copy(
+                                    remainingSeconds = 0,
+                                    remainingMsWhenPaused = 0L,
+                                    endElapsedRealtimeMs = 0L,
+                                    isRunning = false
+                                ),
+                                statusBanner = "Focus session complete! Great work."
                             )
-                        )
+                        }
+                        break
+                    } else {
+                        if (ticksSinceSync >= 60) { // Every ~15 seconds commit locally & sync
+                            ticksSinceSync = 0
+                            commitActiveTimerElapsed(syncToCloud = false)
+                        }
+                        _uiState.update { state ->
+                            if (state.focusTimer.remainingSeconds == displaySeconds) {
+                                state
+                            } else {
+                                state.copy(
+                                    focusTimer = state.focusTimer.copy(remainingSeconds = displaySeconds)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1301,11 +1558,19 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetFocusTimer() {
+        if (_uiState.value.focusTimer.isRunning) {
+            commitActiveTimerElapsed(syncToCloud = true)
+        }
         timerJob?.cancel()
+        timerSessionStartElapsedMs = 0L
+        timerLastCommittedSeconds = 0L
+        val safeMins = _uiState.value.focusTimer.selectedMinutes.coerceIn(1, 180)
         _uiState.update {
             it.copy(
                 focusTimer = it.focusTimer.copy(
-                    remainingSeconds = it.focusTimer.selectedMinutes * 60,
+                    remainingSeconds = safeMins * 60,
+                    remainingMsWhenPaused = safeMins * 60L * 1000L,
+                    endElapsedRealtimeMs = 0L,
                     isRunning = false
                 )
             )

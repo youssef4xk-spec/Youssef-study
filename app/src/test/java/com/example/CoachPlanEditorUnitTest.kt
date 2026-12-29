@@ -267,4 +267,55 @@ class CoachPlanEditorUnitTest {
         assertEquals(listOf(2L), plan.taskIdsToDelete)
         assertEquals(3, plan.changeSummaries.size)
     }
+
+    @Test
+    fun `PlanEditDiff records before and after values and round-trips through JSON`() {
+        val t1 = task(1L, physicsBook, "Kinematics", week = 2, mins = 45, done = false)
+        val t2 = task(2L, chemBook, "Old Drill", week = 3, mins = 30, done = false)
+        val plan = CoachPlanEditor.computePlanEditChanges(
+            currentMeta = sampleMeta,
+            books = listOf(physicsBook, chemBook),
+            currentTasks = listOf(t1, t2),
+            currentDailyStudyMinutes = 120,
+            operations = listOf(
+                PlanEditOperation(
+                    action = PlanEditAction.UPDATE_PLAN_META,
+                    dailyStudyMinutes = 210
+                ),
+                PlanEditOperation(
+                    action = PlanEditAction.UPDATE_TASK,
+                    taskId = 1L,
+                    weekNumber = 5,
+                    estimatedMinutes = 60,
+                    isCompleted = true
+                ),
+                PlanEditOperation(
+                    action = PlanEditAction.DELETE_TASK,
+                    taskId = 2L
+                ),
+                PlanEditOperation(
+                    action = PlanEditAction.ADD_TASK,
+                    subject = "Physics",
+                    title = "Optics Lab",
+                    weekNumber = 6,
+                    estimatedMinutes = 40
+                )
+            )
+        )
+
+        val json = plan.diff.toJson()
+        val decoded = com.example.data.ai.PlanEditDiff.fromJson(json)
+        assertNotNull(decoded)
+        assertEquals(plan.diff.entries.size, decoded?.entries?.size)
+
+        val goalEntry = decoded!!.entries.first { it.kind == com.example.data.ai.PlanDiffKind.DAILY_GOAL }
+        assertTrue(goalEntry.fieldChanges.any { it.before == "2h/day" && it.after == "3h 30m/day" })
+
+        val updatedEntry = decoded.entries.first { it.kind == com.example.data.ai.PlanDiffKind.UPDATED }
+        assertTrue(updatedEntry.fieldChanges.any { it.label == "Week" && it.before == "W2" && it.after == "W5" })
+        assertTrue(updatedEntry.fieldChanges.any { it.label == "Duration" && it.before == "45m" && it.after == "60m" })
+
+        assertTrue(decoded.entries.any { it.kind == com.example.data.ai.PlanDiffKind.REMOVED && it.title == "Old Drill" })
+        assertTrue(decoded.entries.any { it.kind == com.example.data.ai.PlanDiffKind.ADDED && it.title == "Optics Lab" })
+    }
 }

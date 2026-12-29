@@ -26,7 +26,8 @@ data class StudyBookEntity(
     val summary: String,
     val chapterCount: Int,
     val accentKey: String,
-    val addedAtMs: Long = System.currentTimeMillis()
+    val addedAtMs: Long = System.currentTimeMillis(),
+    val localFilePath: String? = null
 )
 
 @Entity(
@@ -64,5 +65,6 @@ data class CoachMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val role: String, // user, model
     val content: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val planDiffJson: String? = null
 )

@@ -542,8 +542,12 @@ private fun ActiveHeroCard(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val dailyLabel = com.example.data.local.formatHoursPerDayLabel(state.reminderSettings.maxDailyStudyMinutes)
+                        val studiedPart = if (state.studiedSecondsToday > 0) {
+                            " • Today ${com.example.data.local.formatStudiedElapsed(state.studiedSecondsToday)}"
+                        } else ""
                         Text(
-                            text = "${state.books.size} ${if (state.books.size == 1) "Book" else "Books"} • ${state.planMeta?.targetHoursPerWeek ?: 6}h/week",
+                            text = "${state.books.size} ${if (state.books.size == 1) "Book" else "Books"} • $dailyLabel$studiedPart",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )
