@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +52,7 @@ import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
 import com.example.auth.EmailAuthHelper
+import com.example.data.local.SchedulePreferences
 import com.example.firebase.configureAppCheck
 import com.example.ui.AppTab
 import com.example.ui.ExamSheetState
@@ -64,6 +66,7 @@ import com.example.ui.screens.CoachFocusScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.StudentSetupScreen
 import com.example.ui.screens.YearPlanScreen
 import com.example.ui.sheets.AddPdfSheet
 import com.example.ui.sheets.InteractiveExamSheet
@@ -127,6 +130,15 @@ private fun FullMarkRoot() {
         } else {
             key(account.id) {
                 val vm: StudyViewModel = viewModel(key = account.id)
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                var cloudChecked by remember(account.id) {
+                    mutableStateOf(
+                        SchedulePreferences.loadStudentRoutineProfile(context).onboardingCompleted ||
+                            EmailAuthHelper.getCurrentUser(context) == null
+                    )
+                }
+                var showRoutineEditor by remember(account.id) { mutableStateOf(false) }
+
                 LaunchedEffect(account.id) {
                     if (EmailAuthHelper.getCurrentUser(context) != null) {
                         val restoredProfile = FirestoreUserSync.pullUserProfile(context, accountStore, account)
@@ -135,27 +147,55 @@ private fun FullMarkRoot() {
                             currentAccount = restoredProfile
                         }
                         FirestoreUserSync.upsertUserProfile(context, activeAccount)
-                        vm.syncWithCloudOnLogin(accountStore, activeAccount) { updatedAccount ->
-                            currentAccount = updatedAccount
-                        }
+                        vm.syncWithCloudOnLogin(
+                            accountStore = accountStore,
+                            account = activeAccount,
+                            onAccountUpdated = { updatedAccount -> currentAccount = updatedAccount },
+                            onComplete = { cloudChecked = true }
+                        )
+                    } else {
+                        cloudChecked = true
                     }
                 }
-                YoussefStudyApp(
-                    account = account,
-                    accountStore = accountStore,
-                    showProfile = showProfile,
-                    onOpenProfile = { showProfile = true },
-                    onCloseProfile = { showProfile = false },
-                    onAccountUpdated = { updated -> currentAccount = updated },
-                    onSignOutClick = {
-                        EmailAuthHelper.signOut(context)
-                        accountStore.signOut()
-                        currentAccount = null
-                        showProfile = false
-                        showOnboarding = false
-                    },
-                    viewModel = vm
-                )
+
+                when {
+                    !cloudChecked -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                    !uiState.studentProfile.onboardingCompleted || showRoutineEditor -> {
+                        StudentSetupScreen(
+                            initialProfile = uiState.studentProfile,
+                            initialSettings = uiState.reminderSettings,
+                            isEditMode = showRoutineEditor,
+                            onBack = if (showRoutineEditor) ({ showRoutineEditor = false }) else null,
+                            onComplete = { profile, settings ->
+                                vm.saveStudentRoutineSetup(profile, settings)
+                                showRoutineEditor = false
+                            }
+                        )
+                    }
+                    else -> {
+                        YoussefStudyApp(
+                            account = account,
+                            accountStore = accountStore,
+                            showProfile = showProfile,
+                            onOpenProfile = { showProfile = true },
+                            onCloseProfile = { showProfile = false },
+                            onOpenRoutineEditor = { showRoutineEditor = true },
+                            onAccountUpdated = { updated -> currentAccount = updated },
+                            onSignOutClick = {
+                                EmailAuthHelper.signOut(context)
+                                accountStore.signOut()
+                                currentAccount = null
+                                showProfile = false
+                                showOnboarding = false
+                            },
+                            viewModel = vm
+                        )
+                    }
+                }
             }
         }
     }
@@ -168,6 +208,7 @@ private fun YoussefStudyApp(
     showProfile: Boolean,
     onOpenProfile: () -> Unit,
     onCloseProfile: () -> Unit,
+    onOpenRoutineEditor: () -> Unit,
     onAccountUpdated: (LocalAccount) -> Unit,
     onSignOutClick: () -> Unit,
     viewModel: StudyViewModel = viewModel()
@@ -200,12 +241,15 @@ private fun YoussefStudyApp(
                 account = account,
                 accountStore = accountStore,
                 preferredLanguage = state.preferredLanguage,
+                studentProfile = state.studentProfile,
+                reminderSettings = state.reminderSettings,
                 booksCount = state.books.size,
                 completedTasksCount = state.completedCount,
                 totalTasksCount = state.tasks.size,
                 teacherLessonsCount = state.teacherLessons.size,
                 onSelectLanguage = viewModel::setPreferredLanguage,
                 onOpenTeacherSchedule = viewModel::openTeacherScheduleSheet,
+                onOpenRoutineEditor = onOpenRoutineEditor,
                 onAccountUpdated = onAccountUpdated,
                 onBack = onCloseProfile,
                 onSignOut = onSignOutClick

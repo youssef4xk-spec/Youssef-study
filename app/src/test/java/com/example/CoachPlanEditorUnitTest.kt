@@ -3,6 +3,7 @@ package com.example
 import com.example.data.ai.CoachPlanEditor
 import com.example.data.ai.PlanEditAction
 import com.example.data.ai.PlanEditOperation
+import com.example.data.local.CoachMessageEntity
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
@@ -87,6 +88,12 @@ class CoachPlanEditorUnitTest {
         assertFalse(CoachPlanEditor.looksLikePlanEditIntent("What is Newton's second law?"))
         assertFalse(CoachPlanEditor.looksLikePlanEditIntent("Quiz me on optics"))
         assertFalse(CoachPlanEditor.looksLikePlanEditIntent("hi"))
+        // Confirmation follow-up when coach mentioned plan/task/week
+        val priorWithPlan = listOf(CoachMessageEntity(role = "model", content = "Should I move this task to week 4?"))
+        assertTrue(CoachPlanEditor.looksLikePlanEditIntent("yes", priorWithPlan))
+        assertTrue(CoachPlanEditor.looksLikePlanEditIntent("تمام", priorWithPlan))
+        val priorNoPlan = listOf(CoachMessageEntity(role = "model", content = "Ready for a quick physics question?"))
+        assertFalse(CoachPlanEditor.looksLikePlanEditIntent("yes", priorNoPlan))
     }
 
     @Test
@@ -192,5 +199,72 @@ class CoachPlanEditorUnitTest {
         assertNull(plan.updatedMeta)
         assertTrue(plan.tasksToInsert.isEmpty())
         assertTrue(plan.changeSummaries.isEmpty())
+    }
+
+    @Test
+    fun `parsePlanEditDecision supports completionStatus enum and dailyStudyMinutes`() {
+        val raw = """
+            {
+              "isPlanEditRequest": true,
+              "replyMessage": "Updated completion and daily target.",
+              "operations": [
+                {
+                  "action": "UPDATE_TASK",
+                  "taskId": 7,
+                  "completionStatus": "INCOMPLETE"
+                },
+                {
+                  "action": "UPDATE_TASK",
+                  "taskId": 8,
+                  "completionStatus": "COMPLETED"
+                },
+                {
+                  "action": "UPDATE_PLAN_META",
+                  "dailyStudyMinutes": 180
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decision = CoachPlanEditor.parsePlanEditDecision(raw)
+        assertEquals(3, decision.operations.size)
+        assertEquals(false, decision.operations[0].isCompleted)
+        assertEquals(true, decision.operations[1].isCompleted)
+        assertEquals(180, decision.operations[2].dailyStudyMinutes)
+    }
+
+    @Test
+    fun `computePlanEditChanges resolves unique title fallback and updates dailyStudyMinutes`() {
+        val t1 = task(1L, physicsBook, "Projectile Motion", week = 2)
+        val t2 = task(2L, chemBook, "Chemical Bonding", week = 3)
+        val plan = CoachPlanEditor.computePlanEditChanges(
+            currentMeta = sampleMeta,
+            books = listOf(physicsBook, chemBook),
+            currentTasks = listOf(t1, t2),
+            currentDailyStudyMinutes = 120,
+            operations = listOf(
+                PlanEditOperation(
+                    action = PlanEditAction.UPDATE_TASK,
+                    taskId = null,
+                    title = "Projectile Motion",
+                    isCompleted = true
+                ),
+                PlanEditOperation(
+                    action = PlanEditAction.DELETE_TASK,
+                    taskId = null,
+                    title = "Bonding"
+                ),
+                PlanEditOperation(
+                    action = PlanEditAction.UPDATE_PLAN_META,
+                    dailyStudyMinutes = 180
+                )
+            )
+        )
+        assertEquals(180, plan.updatedDailyStudyMinutes)
+        assertEquals(1, plan.tasksToUpdate.size)
+        assertEquals(1L, plan.tasksToUpdate.first().id)
+        assertTrue(plan.tasksToUpdate.first().isCompleted)
+        assertEquals(listOf(2L), plan.taskIdsToDelete)
+        assertEquals(3, plan.changeSummaries.size)
     }
 }

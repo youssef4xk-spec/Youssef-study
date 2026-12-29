@@ -246,6 +246,27 @@ test("Invalid backup payloads and shadow fields are rejected", async () => {
   );
   await assertFails(root.collection("appData").doc("planMeta").set(validPlanMeta(ALICE_UID, { totalWeeks: 999 })));
   await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { preferredLanguage: "FRENCH" })));
+  await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { gender: "unknown" })));
+  await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { age: 150 })));
+  await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { wakeUpHour: 25 })));
+  await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { sleepMinute: 60 })));
+  await assertFails(root.collection("appData").doc("settings").set(validSettings(ALICE_UID, { studyYearEndDateMillis: -1 })));
+  await assertSucceeds(
+    root.collection("appData").doc("settings").set(
+      validSettings(ALICE_UID, {
+        wakeUpAlarmEnabled: true,
+        wakeUpHour: 7,
+        wakeUpMinute: 30,
+        sleepAlarmEnabled: true,
+        sleepHour: 23,
+        sleepMinute: 0,
+        studyYearEndDateMillis: Date.now() + 10000000,
+        gender: "male",
+        age: 17,
+        onboardingCompleted: true,
+      })
+    )
+  );
   await assertFails(root.collection("books").doc("1").set(validBook(ALICE_UID, { extraField: "bad" })));
   await assertFails(root.collection("tasks").doc("10").set(validTask(ALICE_UID, { term: "TERM_9" })));
   await assertFails(root.collection("coachMessages").doc("5").set(validCoachMessage(ALICE_UID, { role: "system" })));

@@ -135,11 +135,16 @@ object DailyScheduleEngine {
                 if (assignedTasks.size >= 3) break
             }
 
-            // Pick clean non-overlapping start times for self-study tasks starting near dailyHour
+            // Pick clean non-overlapping start times for self-study tasks respecting wake-up & sleep hours
+            val wakeMins = (settings.wakeUpHour * 60 + settings.wakeUpMinute).coerceIn(4 * 60, 14 * 60)
+            val sleepMins = (settings.sleepHour * 60 + settings.sleepMinute).let {
+                if (it <= wakeMins) 23 * 60 else it.coerceIn(18 * 60, 23 * 60 + 55)
+            }
             val scheduled = assignTimeSlots(
                 tasks = assignedTasks,
                 lessonsToday = lessonsToday,
-                preferredStartTotal = settings.dailyHour * 60 + settings.dailyMinute
+                preferredStartTotal = (settings.dailyHour * 60 + settings.dailyMinute).coerceIn(wakeMins, (sleepMins - 45).coerceAtLeast(wakeMins)),
+                latestEndTotal = sleepMins
             )
 
             result[key] = DaySchedule(
@@ -178,11 +183,13 @@ object DailyScheduleEngine {
     private fun assignTimeSlots(
         tasks: List<StudyTaskEntity>,
         lessonsToday: List<TeacherLesson>,
-        preferredStartTotal: Int
+        preferredStartTotal: Int,
+        latestEndTotal: Int = 23 * 60
     ): List<ScheduledStudyTask> {
         if (tasks.isEmpty()) return emptyList()
         val blocked = lessonsToday.map { it.startTotalMinutes to it.endTotalMinutes }.sortedBy { it.first }
-        var cursor = preferredStartTotal.coerceIn(7 * 60, 21 * 60)
+        val maxStart = (latestEndTotal - 30).coerceAtLeast(7 * 60)
+        var cursor = preferredStartTotal.coerceIn(6 * 60, maxStart)
 
         return tasks.map { task ->
             val dur = task.estimatedMinutes.coerceIn(20, 180)
@@ -196,13 +203,13 @@ object DailyScheduleEngine {
                 for ((ls, le) in blocked) {
                     val overlaps = start < (le + 10) && (start + dur) > (ls - 10)
                     if (overlaps) {
-                        start = (le + 15).coerceAtMost(22 * 60 + 30)
+                        start = (le + 15).coerceAtMost(maxStart)
                         moved = true
                     }
                 }
             }
-            val safeStart = start.coerceIn(6 * 60, 23 * 60)
-            cursor = (safeStart + dur + 10).coerceAtMost(23 * 60)
+            val safeStart = start.coerceIn(6 * 60, maxStart)
+            cursor = (safeStart + dur + 10).coerceAtMost(maxStart)
             ScheduledStudyTask(
                 task = task,
                 suggestedStartHour = safeStart / 60,

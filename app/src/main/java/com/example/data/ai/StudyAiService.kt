@@ -256,6 +256,7 @@ class StudyAiService {
         existingBooks: List<StudyBookEntity>,
         existingTasks: List<StudyTaskEntity>,
         teacherLessons: List<TeacherLesson> = emptyList(),
+        studentProfileContext: String = "",
         onProgressText: (String) -> Unit
     ): GeneratedBookPlan {
         require(pdfs.isNotEmpty()) { "At least one PDF is required." }
@@ -322,7 +323,7 @@ class StudyAiService {
 
             Student's fixed weekly teacher/tutor lessons (schedule self-study around these):
             ${DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)}
-
+            ${if (studentProfileContext.isNotBlank()) "Student profile & daily routine:\n            $studentProfileContext\n" else ""}
             Student preferences:
             - Uploaded file(s) (${pdfs.size} total):
             $filesManifest
@@ -657,6 +658,7 @@ class StudyAiService {
         teacherLessons: List<TeacherLesson>,
         recentMessages: List<CoachMessageEntity>,
         canEditPlan: Boolean = true,
+        studentProfileContext: String = "",
         onChunk: (String) -> Unit
     ): CoachChatResult {
         val completed = tasks.count { it.isCompleted }
@@ -671,9 +673,9 @@ class StudyAiService {
             .ifBlank { "All scheduled tasks complete!" }
         val lessonsText = DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)
         val editPermissionNote = if (canEditPlan) {
-            "Plan editing permission: ON. The student allows you to add, edit, move, reschedule, rename, delete, or complete tasks when they ask."
+            "CRITICAL: No database edits were executed on this chat turn. NEVER claim or imply that you already edited, added, moved, renamed, completed, or deleted any task or updated the plan! If the student wants to change their study plan, ask them to write a clear edit command with the exact task/subject and week (for example: 'Move [task title] to week 5' or 'Add a 45m Math review in week 2') so the app's Plan Editor can apply it directly."
         } else {
-            "Plan editing permission: OFF. Do NOT claim you edited the plan; if the student asks to modify tasks or weeks, politely remind them to tap 'Can Edit Plan' above the chat to enable it."
+            "Plan editing permission: OFF. NEVER claim you edited the plan; if the student asks to modify tasks or weeks, politely remind them to turn on 'Can Edit Plan' above the chat."
         }
 
         val history = mutableListOf<Content>()
@@ -685,6 +687,7 @@ class StudyAiService {
                     ${languageTutorRule(language)}
                     You support Arabic and English seamlessly, including explanations, quizzes, photo problem-solving, and Google Search when enabled.
                     $editPermissionNote
+                    ${if (studentProfileContext.isNotBlank()) "Student profile & daily routine:\n                    $studentProfileContext" else ""}
                     Uploaded books:
                     $bookSummary
                     Teacher lessons schedule:

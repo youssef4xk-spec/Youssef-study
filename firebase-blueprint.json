@@ -49,6 +49,16 @@
         "coachCanEditPlan": { "type": "boolean" },
         "preferredLanguage": { "type": "string", "enum": ["AUTO", "ARABIC", "ENGLISH"] },
         "lessonsJson": { "type": "string" },
+        "wakeUpAlarmEnabled": { "type": "boolean" },
+        "wakeUpHour": { "type": "integer" },
+        "wakeUpMinute": { "type": "integer" },
+        "sleepAlarmEnabled": { "type": "boolean" },
+        "sleepHour": { "type": "integer" },
+        "sleepMinute": { "type": "integer" },
+        "studyYearEndDateMillis": { "type": "integer" },
+        "gender": { "type": "string", "enum": ["", "male", "female", "other"] },
+        "age": { "type": "integer" },
+        "onboardingCompleted": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "dailyEnabled", "alarmStyle", "dailyHour", "dailyMinute", "teacherRemindersEnabled", "planStartDateMillis", "maxDailyStudyMinutes", "coachCanEditPlan", "preferredLanguage", "lessonsJson", "updatedAt"]

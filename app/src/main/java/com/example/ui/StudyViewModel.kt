@@ -14,6 +14,7 @@ import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
 import com.example.data.local.ReminderSettings
 import com.example.data.local.SchedulePreferences
+import com.example.data.local.StudentRoutineProfile
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyDatabase
 import com.example.data.local.StudyPlanMetaEntity
@@ -57,6 +58,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val loadedLessons = SchedulePreferences.loadTeacherLessons(application)
         val loadedSettings = SchedulePreferences.loadReminderSettings(application)
+        val loadedProfile = SchedulePreferences.loadStudentRoutineProfile(application)
         val loadedCoachCanEdit = SchedulePreferences.loadCoachCanEditPlan(application)
         val loadedLangName = SchedulePreferences.loadPreferredLanguageName(application)
         val loadedLang = StudyLanguage.entries.firstOrNull { it.name == loadedLangName } ?: StudyLanguage.AUTO
@@ -64,6 +66,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 teacherLessons = loadedLessons,
                 reminderSettings = loadedSettings,
+                studentProfile = loadedProfile,
                 coachCanEditPlan = loadedCoachCanEdit,
                 preferredLanguage = loadedLang
             )
@@ -134,7 +137,8 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
     fun syncWithCloudOnLogin(
         accountStore: LocalAccountStore,
         account: LocalAccount,
-        onAccountUpdated: (LocalAccount) -> Unit
+        onAccountUpdated: (LocalAccount) -> Unit,
+        onComplete: ((onboardingCompleted: Boolean) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val outcome = FirestoreAppDataSync.syncOrRestoreAll(
@@ -147,6 +151,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             if (refreshedAccount != null && refreshedAccount != account) {
                 onAccountUpdated(refreshedAccount)
             }
+            val latestProfile = SchedulePreferences.loadStudentRoutineProfile(getApplication())
             if (outcome.restoredSettings) {
                 val lessons = SchedulePreferences.loadTeacherLessons(getApplication())
                 val settings = SchedulePreferences.loadReminderSettings(getApplication())
@@ -158,18 +163,37 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     current.copy(
                         teacherLessons = lessons,
                         reminderSettings = settings,
+                        studentProfile = latestProfile,
                         coachCanEditPlan = canEdit,
                         preferredLanguage = lang ?: current.preferredLanguage
                     )
                 }
                 runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+            } else {
+                _uiState.update { it.copy(studentProfile = latestProfile) }
             }
             if (outcome.restoredCount > 0) {
                 _uiState.update {
                     it.copy(statusBanner = "Restored your saved study data & profile from Firebase!")
                 }
             }
+            onComplete?.invoke(latestProfile.onboardingCompleted)
         }
+    }
+
+    fun saveStudentRoutineSetup(profile: StudentRoutineProfile, settings: ReminderSettings) {
+        val completedProfile = profile.copy(onboardingCompleted = true)
+        SchedulePreferences.saveStudentRoutineProfile(getApplication(), completedProfile)
+        SchedulePreferences.saveReminderSettings(getApplication(), settings)
+        runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+        _uiState.update {
+            it.copy(
+                studentProfile = completedProfile,
+                reminderSettings = settings,
+                statusBanner = "Saved your routine! Wake-up & sleep alarms are set."
+            )
+        }
+        viewModelScope.launch { FirestoreAppDataSync.upsertSettings(getApplication()) }
     }
 
     fun addTeacherLesson(lesson: TeacherLesson) {
@@ -459,7 +483,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
         val oversized = pdfs.firstOrNull { it.isTooLargeForInline }
         if (oversized != null) {
-            return "\"${oversized.fileName}\" exceeds 18 MB (${PdfHelper.formatFileSize(oversized.fileSizeBytes)}). Please remove it or use a compressed PDF."
+            return "\"${oversized.fileName}\" exceeds 25 MB (${PdfHelper.formatFileSize(oversized.fileSizeBytes)}). Please remove it or use a compressed PDF."
         }
         val unreadable = pdfs.firstOrNull { it.pdfBytes == null || it.pdfBytes.isEmpty() }
         if (unreadable != null) {
@@ -467,7 +491,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
         }
         val totalBytes = pdfs.sumOf { it.fileSizeBytes }
         if (totalBytes > MAX_TOTAL_INLINE_PDF_BYTES) {
-            return "Combined size is ${PdfHelper.formatFileSize(totalBytes)}, over the 18 MB AI limit. Remove a PDF or add it in a second batch for this subject."
+            return "Combined size is ${PdfHelper.formatFileSize(totalBytes)}, over the 25 MB limit. Remove a PDF or add it in a second batch for this subject."
         }
         return null
     }
@@ -564,6 +588,10 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 val existingMeta = _uiState.value.planMeta
                 val existingTasks = repository.getTasksSnapshot()
                 val generated = runWithAppCheckRetry {
+                    val profileContext = SchedulePreferences.formatStudentProfileForPrompt(
+                        _uiState.value.studentProfile,
+                        _uiState.value.reminderSettings
+                    )
                     aiService.generateOrMergePlan(
                         pdfs = pdfs,
                         subjectHint = subjectHint,
@@ -575,6 +603,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         existingBooks = currentBooks,
                         existingTasks = existingTasks,
                         teacherLessons = _uiState.value.teacherLessons,
+                        studentProfileContext = profileContext,
                         onProgressText = { progressMsg ->
                             _uiState.update {
                                 it.copy(
@@ -1019,13 +1048,18 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                 ensureFirebaseReady()
                 val state = _uiState.value
 
+                val profileContext = SchedulePreferences.formatStudentProfileForPrompt(
+                    state.studentProfile,
+                    state.reminderSettings
+                )
+
                 // Check if the user is asking AI Coach to edit their study plan (when permitted)
-                if (canEditPlan && pendingImage == null && CoachPlanEditor.looksLikePlanEditIntent(clean)) {
+                if (canEditPlan && pendingImage == null && CoachPlanEditor.looksLikePlanEditIntent(clean, priorHistory)) {
                     val currentMeta = repository.getPlanMetaSnapshot()
                     val currentBooks = repository.getBooksSnapshot()
                     val currentTasks = repository.getTasksSnapshot()
 
-                    val decision = runCatching {
+                    val decisionResult = runCatching {
                         runWithAppCheckRetry {
                             coachPlanEditor.analyzeEditRequest(
                                 userMessage = clean,
@@ -1033,29 +1067,56 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                 meta = currentMeta,
                                 books = currentBooks,
                                 tasks = currentTasks,
-                                recentMessages = priorHistory
+                                recentMessages = priorHistory,
+                                studentProfileContext = profileContext
                             )
                         }
-                    }.getOrElse { err ->
-                        if (err is CancellationException && err !is TimeoutCancellationException) throw err
-                        if (isAppCheckError(err)) throw err
-                        Log.w(TAG, "Plan editor check failed; falling back to normal coach reply", err)
-                        null
                     }
 
+                    if (decisionResult.isFailure) {
+                        val err = decisionResult.exceptionOrNull()!!
+                        if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                        if (isAppCheckError(err)) throw err
+                        Log.e(TAG, "Plan editor request failed", err)
+                        val honestFail = if (state.preferredLanguage == StudyLanguage.ARABIC) {
+                            "تعذر تطبيق التعديل على خطتك الآن (${formatAiErrorMessage(err)}). لم يتم تغيير أي مهمة في الخطة — حاول مرة أخرى أو اكتب اسم المهمة ورقم الأسبوع بدقة."
+                        } else {
+                            "I couldn't apply that edit right now (${formatAiErrorMessage(err)}). Nothing in your plan was changed — please try again with the exact task title and week number."
+                        }
+                        val errMsgId = repository.addCoachMessage("model", honestFail)
+                        if (errMsgId > 0L) {
+                            FirestoreAppDataSync.upsertCoachMessage(
+                                getApplication(),
+                                com.example.data.local.CoachMessageEntity(id = errMsgId, role = "model", content = honestFail)
+                            )
+                        }
+                        _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
+                        return@launch
+                    }
+
+                    val decision = decisionResult.getOrNull()
                     if (decision != null && decision.isPlanEditRequest) {
                         if (decision.operations.isNotEmpty()) {
                             val plan = CoachPlanEditor.computePlanEditChanges(
                                 currentMeta = currentMeta,
                                 books = currentBooks,
                                 currentTasks = currentTasks,
-                                operations = decision.operations
+                                operations = decision.operations,
+                                currentDailyStudyMinutes = state.reminderSettings.maxDailyStudyMinutes
                             )
                             if (plan.changeSummaries.isNotEmpty()) {
                                 lastCoachEditSnapshot = currentMeta to currentTasks
                                 plan.updatedMeta?.let {
                                     repository.upsertPlanMeta(it)
                                     FirestoreAppDataSync.upsertPlanMeta(getApplication(), it)
+                                }
+                                plan.updatedDailyStudyMinutes?.let { newDailyMins ->
+                                    val updatedSettings = _uiState.value.reminderSettings.copy(
+                                        maxDailyStudyMinutes = newDailyMins.coerceIn(30, 600)
+                                    )
+                                    SchedulePreferences.saveReminderSettings(getApplication(), updatedSettings)
+                                    _uiState.update { it.copy(reminderSettings = updatedSettings) }
+                                    FirestoreAppDataSync.upsertSettings(getApplication())
                                 }
                                 plan.tasksToUpdate.forEach {
                                     repository.updateTask(it)
@@ -1090,6 +1151,30 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                                     )
                                 }
                                 return@launch
+                            } else {
+                                // CRITICAL: Never post decision.replyMessage claiming edits worked when 0 DB rows changed!
+                                val noMatchMsg = if (state.preferredLanguage == StudyLanguage.ARABIC) {
+                                    if (currentBooks.isEmpty()) {
+                                        "لم يتم تعديل الخطة لأنه لا توجد كتب مرفوعة بعد. ارفع ملف PDF أولاً ثم أخبرني بالتعديل المطلوب."
+                                    } else {
+                                        "لم أتمكن من تطبيق أي تعديل فعلي على الخطة (لم أجد مهمة مطابقة أو القيمة الجديدة مطابقة للحالية). من فضلك اذكر اسم المهمة ورقم الأسبوع بدقة."
+                                    }
+                                } else {
+                                    if (currentBooks.isEmpty()) {
+                                        "Nothing was changed because you haven't uploaded any PDF books yet. Upload a PDF first, then ask me to edit your plan."
+                                    } else {
+                                        "No changes were applied to your plan — I couldn't match a specific task or the value was already the same. Please tell me the exact task title and week number."
+                                    }
+                                }
+                                val replyId = repository.addCoachMessage("model", noMatchMsg)
+                                if (replyId > 0L) {
+                                    FirestoreAppDataSync.upsertCoachMessage(
+                                        getApplication(),
+                                        com.example.data.local.CoachMessageEntity(id = replyId, role = "model", content = noMatchMsg)
+                                    )
+                                }
+                                _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
+                                return@launch
                             }
                         }
                         if (decision.replyMessage.isNotBlank()) {
@@ -1117,6 +1202,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         teacherLessons = state.teacherLessons,
                         recentMessages = priorHistory,
                         canEditPlan = canEditPlan,
+                        studentProfileContext = profileContext,
                         onChunk = { partial ->
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
                         }

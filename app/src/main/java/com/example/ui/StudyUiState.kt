@@ -3,6 +3,7 @@ package com.example.ui
 import android.graphics.Bitmap
 import com.example.data.local.CoachMessageEntity
 import com.example.data.local.ReminderSettings
+import com.example.data.local.StudentRoutineProfile
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
@@ -177,6 +178,7 @@ data class StudyUiState(
     val selectedCalendarDayMillis: Long = defaultTodayStartMillis(),
     val teacherLessons: List<TeacherLesson> = emptyList(),
     val reminderSettings: ReminderSettings = ReminderSettings(),
+    val studentProfile: StudentRoutineProfile = StudentRoutineProfile(),
     val showTeacherScheduleSheet: Boolean = false,
     val teacherParseState: TeacherParseState = TeacherParseState.Idle,
     val showAddPdfSheet: Boolean = false,

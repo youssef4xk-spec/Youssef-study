@@ -98,6 +98,16 @@ service cloud.firestore {
         data.preferredLanguage in ['AUTO', 'ARABIC', 'ENGLISH'] &&
         data.lessonsJson is string &&
         data.lessonsJson.size() <= 100000 &&
+        (!('wakeUpAlarmEnabled' in data) || data.wakeUpAlarmEnabled is bool) &&
+        (!('wakeUpHour' in data) || (data.wakeUpHour is int && data.wakeUpHour >= 0 && data.wakeUpHour <= 23)) &&
+        (!('wakeUpMinute' in data) || (data.wakeUpMinute is int && data.wakeUpMinute >= 0 && data.wakeUpMinute <= 59)) &&
+        (!('sleepAlarmEnabled' in data) || data.sleepAlarmEnabled is bool) &&
+        (!('sleepHour' in data) || (data.sleepHour is int && data.sleepHour >= 0 && data.sleepHour <= 23)) &&
+        (!('sleepMinute' in data) || (data.sleepMinute is int && data.sleepMinute >= 0 && data.sleepMinute <= 59)) &&
+        (!('studyYearEndDateMillis' in data) || (data.studyYearEndDateMillis is int && data.studyYearEndDateMillis >= 0)) &&
+        (!('gender' in data) || (data.gender is string && data.gender in ['', 'male', 'female', 'other'])) &&
+        (!('age' in data) || (data.age is int && data.age >= 0 && data.age <= 120)) &&
+        (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
         data.updatedAt is timestamp &&
         data.updatedAt <= request.time;
     }
@@ -232,7 +242,7 @@ service cloud.firestore {
         allow create, update: if isValidId(userId) &&
           isOwner(userId) &&
           incoming().keys().hasAll(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'dailyEnabled', 'alarmStyle', 'dailyHour', 'dailyMinute', 'teacherRemindersEnabled', 'planStartDateMillis', 'maxDailyStudyMinutes', 'coachCanEditPlan', 'preferredLanguage', 'lessonsJson', 'wakeUpAlarmEnabled', 'wakeUpHour', 'wakeUpMinute', 'sleepAlarmEnabled', 'sleepHour', 'sleepMinute', 'studyYearEndDateMillis', 'gender', 'age', 'onboardingCompleted', 'updatedAt']) &&
           isValidSettings(incoming(), userId);
       }
 

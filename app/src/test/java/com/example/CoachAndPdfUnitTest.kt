@@ -2,6 +2,10 @@ package com.example
 
 import com.example.data.ai.StudyAiService
 import com.example.data.local.CoachMessageEntity
+import com.example.data.local.computeRemainingStudyWeeks
+import com.example.data.pdf.LARGE_PDF_WARNING_BYTES
+import com.example.data.pdf.MAX_INLINE_PDF_BYTES
+import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -93,5 +97,27 @@ class CoachAndPdfUnitTest {
         assertEquals("PDF", PdfHelper.formatFileSize(0L))
         assertEquals("512 KB", PdfHelper.formatFileSize(512L * 1024L))
         assertEquals("2.5 MB", PdfHelper.formatFileSize((2.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun `pdf limits are extended to 25 MB`() {
+        val twentyFiveMb = 25 * 1024 * 1024
+        assertEquals(twentyFiveMb, MAX_INLINE_PDF_BYTES)
+        assertEquals(twentyFiveMb, MAX_TOTAL_INLINE_PDF_BYTES)
+        assertEquals(18 * 1024 * 1024, LARGE_PDF_WARNING_BYTES)
+    }
+
+    @Test
+    fun `computeRemainingStudyWeeks returns bounded weeks`() {
+        val now = 1_700_000_000_000L
+        val tenWeeksLater = now + 10L * 7L * 24L * 60L * 60L * 1000L
+        val weeks = computeRemainingStudyWeeks(tenWeeksLater, now)
+        assertEquals(10, weeks)
+
+        val pastDate = now - 5L * 24L * 60L * 60L * 1000L
+        assertEquals(12, computeRemainingStudyWeeks(pastDate, now))
+
+        val veryFarDate = now + 200L * 7L * 24L * 60L * 60L * 1000L
+        assertEquals(104, computeRemainingStudyWeeks(veryFarDate, now))
     }
 }

@@ -151,6 +151,10 @@ fun isAppCheckError(error: Throwable): Boolean {
 
 fun formatAiErrorMessage(error: Throwable): String {
     if (!isAppCheckError(error)) {
+        val msg = error.message.orEmpty().lowercase()
+        if ("413" in msg || "payload too large" in msg || "request entity too large" in msg || "size exceeds" in msg) {
+            return "This PDF is too large for the AI server's inline upload limit after encoding (~20 MB). Please compress it slightly or split it into smaller chapters."
+        }
         return error.localizedMessage ?: "Request failed. Please try again."
     }
     val detail = lastAppCheckRefreshError?.takeIf { it.isNotBlank() }?.let { "\nDetail: $it" }.orEmpty()

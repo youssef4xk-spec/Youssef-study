@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.data.local.CoachMessageEntity
 import com.example.data.local.ReminderSettings
 import com.example.data.local.SchedulePreferences
+import com.example.data.local.StudentRoutineProfile
 import com.example.data.local.StudyBookEntity
 import com.example.data.local.StudyPlanMetaEntity
 import com.example.data.local.StudyTaskEntity
@@ -44,6 +45,7 @@ object FirestoreAppDataSync {
     private val VALID_TYPES = setOf("LEARN", "PRACTICE", "REVIEW", "MILESTONE")
     private val VALID_PRIORITIES = setOf("CORE", "HIGH", "REVIEW")
     private val VALID_LANGUAGES = setOf("AUTO", "ARABIC", "ENGLISH")
+    private val VALID_GENDERS = setOf("", "male", "female", "other")
 
     private fun userRoot(context: Context): Pair<String, DocumentReference>? {
         val uid = EmailAuthHelper.getCurrentUser(context)?.uid?.takeIf { it.isNotBlank() } ?: return null
@@ -70,6 +72,7 @@ object FirestoreAppDataSync {
     suspend fun upsertSettings(context: Context) {
         val (uid, root) = userRoot(context) ?: return
         val settings = SchedulePreferences.loadReminderSettings(context)
+        val profile = SchedulePreferences.loadStudentRoutineProfile(context)
         val canEdit = SchedulePreferences.loadCoachCanEditPlan(context)
         val lang = SchedulePreferences.loadPreferredLanguageName(context)
         val lessonsJson = SchedulePreferences.loadTeacherLessonsRawJson(context).take(100_000)
@@ -83,7 +86,17 @@ object FirestoreAppDataSync {
                     "dailyMinute" to settings.dailyMinute.coerceIn(0, 59),
                     "teacherRemindersEnabled" to settings.teacherRemindersEnabled,
                     "planStartDateMillis" to settings.planStartDateMillis.coerceAtLeast(0L),
-                    "maxDailyStudyMinutes" to settings.maxDailyStudyMinutes.coerceIn(15, 600),
+                    "maxDailyStudyMinutes" to settings.maxDailyStudyMinutes.coerceIn(30, 600),
+                    "wakeUpAlarmEnabled" to settings.wakeUpAlarmEnabled,
+                    "wakeUpHour" to settings.wakeUpHour.coerceIn(0, 23),
+                    "wakeUpMinute" to settings.wakeUpMinute.coerceIn(0, 59),
+                    "sleepAlarmEnabled" to settings.sleepAlarmEnabled,
+                    "sleepHour" to settings.sleepHour.coerceIn(0, 23),
+                    "sleepMinute" to settings.sleepMinute.coerceIn(0, 59),
+                    "studyYearEndDateMillis" to settings.studyYearEndDateMillis.coerceAtLeast(0L),
+                    "gender" to (profile.gender.lowercase().takeIf { it in VALID_GENDERS } ?: ""),
+                    "age" to profile.age.coerceIn(8, 99),
+                    "onboardingCompleted" to profile.onboardingCompleted,
                     "coachCanEditPlan" to canEdit,
                     "preferredLanguage" to (lang.takeIf { it in VALID_LANGUAGES } ?: "AUTO"),
                     "lessonsJson" to lessonsJson,
@@ -237,6 +250,7 @@ object FirestoreAppDataSync {
                 repository.clearAllUserLocalData()
                 SchedulePreferences.saveTeacherLessonsRawJson(context, "[]")
                 SchedulePreferences.saveReminderSettings(context, ReminderSettings())
+                SchedulePreferences.saveStudentRoutineProfile(context, StudentRoutineProfile())
                 SchedulePreferences.saveCoachCanEditPlan(context, true)
                 SchedulePreferences.savePreferredLanguageName(context, "AUTO")
                 restoredSettings = true
@@ -302,16 +316,30 @@ object FirestoreAppDataSync {
                     restoredSettings = true
                     restoredCount++
                 }
-                if (localBooks.isEmpty() && cloudBooks.isNotEmpty()) {
+                val curProfile = SchedulePreferences.loadStudentRoutineProfile(context)
+                val cloudOnboardingDone = cloudSettingsSnap.getBoolean("onboardingCompleted") ?: false
+                val shouldRestoreFullSettings = (localBooks.isEmpty() && cloudBooks.isNotEmpty()) ||
+                    (!curProfile.onboardingCompleted && cloudOnboardingDone)
+                if (shouldRestoreFullSettings) {
                     val dailyEnabled = cloudSettingsSnap.getBoolean("dailyEnabled") ?: true
                     val alarmStyle = cloudSettingsSnap.getBoolean("alarmStyle") ?: false
                     val dailyHour = (cloudSettingsSnap.getLong("dailyHour") ?: 16L).toInt().coerceIn(0, 23)
                     val dailyMinute = (cloudSettingsSnap.getLong("dailyMinute") ?: 0L).toInt().coerceIn(0, 59)
                     val teacherEnabled = cloudSettingsSnap.getBoolean("teacherRemindersEnabled") ?: true
                     val startMillis = (cloudSettingsSnap.getLong("planStartDateMillis") ?: 0L).coerceAtLeast(0L)
-                    val maxMins = (cloudSettingsSnap.getLong("maxDailyStudyMinutes") ?: 120L).toInt().coerceIn(45, 360)
+                    val maxMins = (cloudSettingsSnap.getLong("maxDailyStudyMinutes") ?: 120L).toInt().coerceIn(30, 600)
+                    val wakeEnabled = cloudSettingsSnap.getBoolean("wakeUpAlarmEnabled") ?: true
+                    val wakeHour = (cloudSettingsSnap.getLong("wakeUpHour") ?: 7L).toInt().coerceIn(0, 23)
+                    val wakeMinute = (cloudSettingsSnap.getLong("wakeUpMinute") ?: 0L).toInt().coerceIn(0, 59)
+                    val sleepEnabled = cloudSettingsSnap.getBoolean("sleepAlarmEnabled") ?: true
+                    val sleepHour = (cloudSettingsSnap.getLong("sleepHour") ?: 23L).toInt().coerceIn(0, 23)
+                    val sleepMinute = (cloudSettingsSnap.getLong("sleepMinute") ?: 0L).toInt().coerceIn(0, 59)
+                    val yearEndMillis = (cloudSettingsSnap.getLong("studyYearEndDateMillis") ?: 0L).coerceAtLeast(0L)
                     val canEdit = cloudSettingsSnap.getBoolean("coachCanEditPlan") ?: true
                     val langName = cloudSettingsSnap.getString("preferredLanguage")?.takeIf { it in VALID_LANGUAGES }
+                    val gender = cloudSettingsSnap.getString("gender")?.lowercase()?.takeIf { it in VALID_GENDERS }.orEmpty()
+                    val age = (cloudSettingsSnap.getLong("age") ?: curProfile.age.toLong()).toInt().coerceIn(8, 99)
+
                     val curSettings = SchedulePreferences.loadReminderSettings(context)
                     SchedulePreferences.saveReminderSettings(
                         context,
@@ -322,7 +350,22 @@ object FirestoreAppDataSync {
                             dailyMinute = dailyMinute,
                             teacherRemindersEnabled = teacherEnabled,
                             planStartDateMillis = if (startMillis > 0L) startMillis else curSettings.planStartDateMillis,
-                            maxDailyStudyMinutes = maxMins
+                            maxDailyStudyMinutes = maxMins,
+                            wakeUpAlarmEnabled = wakeEnabled,
+                            wakeUpHour = wakeHour,
+                            wakeUpMinute = wakeMinute,
+                            sleepAlarmEnabled = sleepEnabled,
+                            sleepHour = sleepHour,
+                            sleepMinute = sleepMinute,
+                            studyYearEndDateMillis = if (yearEndMillis > 0L) yearEndMillis else curSettings.studyYearEndDateMillis
+                        )
+                    )
+                    SchedulePreferences.saveStudentRoutineProfile(
+                        context,
+                        StudentRoutineProfile(
+                            gender = gender,
+                            age = age,
+                            onboardingCompleted = cloudOnboardingDone || curProfile.onboardingCompleted
                         )
                     )
                     SchedulePreferences.saveCoachCanEditPlan(context, canEdit)

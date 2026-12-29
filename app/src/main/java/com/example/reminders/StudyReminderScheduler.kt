@@ -25,11 +25,19 @@ object StudyReminderScheduler {
     const val EXTRA_BODY = "extra_body"
     const val EXTRA_ALARM_STYLE = "extra_alarm_style"
     const val EXTRA_IS_DAILY_REPEAT = "extra_is_daily_repeat"
+    const val EXTRA_ALARM_KIND = "extra_alarm_kind"
     const val EXTRA_LESSON_ID = "extra_lesson_id"
     const val EXTRA_LESSON_DAY = "extra_lesson_day"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
 
+    const val KIND_DAILY = "daily"
+    const val KIND_WAKE_UP = "wake_up"
+    const val KIND_SLEEP = "sleep"
+    const val KIND_TEACHER = "teacher"
+
     private const val REQ_DAILY_REMINDER = 1001
+    private const val REQ_WAKE_UP_ALARM = 1002
+    private const val REQ_SLEEP_ALARM = 1003
     private const val REQ_TEACHER_BASE = 2000
 
     fun ensureChannels(context: Context) {
@@ -54,10 +62,10 @@ object StudyReminderScheduler {
 
         val alarmChannel = NotificationChannel(
             CHANNEL_ALARMS,
-            "Study Alarms",
+            "Study, Wake-Up & Sleep Alarms",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "High-priority alarm sound for scheduled study sessions and lessons"
+            description = "High-priority alarm sound for wake-up, sleep, study sessions, and lessons"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 500, 250, 500, 250, 600)
             setSound(alarmSound, audioAttrs)
@@ -73,11 +81,21 @@ object StudyReminderScheduler {
         val lessons = SchedulePreferences.loadTeacherLessons(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
-        cancelDailyReminder(context, alarmManager)
+        cancelByRequestCode(context, alarmManager, REQ_DAILY_REMINDER)
+        cancelByRequestCode(context, alarmManager, REQ_WAKE_UP_ALARM)
+        cancelByRequestCode(context, alarmManager, REQ_SLEEP_ALARM)
         cancelTeacherReminders(context, alarmManager, lessons)
 
         if (settings.dailyEnabled) {
             scheduleNextDailyReminder(context, alarmManager, settings.dailyHour, settings.dailyMinute, settings.alarmStyle)
+        }
+
+        if (settings.wakeUpAlarmEnabled) {
+            scheduleNextWakeUpAlarm(context, alarmManager, settings.wakeUpHour, settings.wakeUpMinute)
+        }
+
+        if (settings.sleepAlarmEnabled) {
+            scheduleNextSleepAlarm(context, alarmManager, settings.sleepHour, settings.sleepMinute)
         }
 
         if (settings.teacherRemindersEnabled) {
@@ -89,6 +107,19 @@ object StudyReminderScheduler {
         }
     }
 
+    private fun nextDailyTargetMillis(hour: Int, minute: Int): Long {
+        val now = Calendar.getInstance()
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (before(now) || timeInMillis <= now.timeInMillis + 5_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }.timeInMillis
+    }
+
     fun scheduleNextDailyReminder(
         context: Context,
         alarmManager: AlarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager,
@@ -96,34 +127,73 @@ object StudyReminderScheduler {
         minute: Int,
         alarmStyle: Boolean
     ) {
-        val now = Calendar.getInstance()
-        val target = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (before(now) || timeInMillis <= now.timeInMillis + 5_000L) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
-
+        val triggerMs = nextDailyTargetMillis(hour, minute)
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             putExtra(EXTRA_TITLE, if (alarmStyle) "Full Mark Study Alarm" else "Time to Study • Full Mark")
             putExtra(EXTRA_BODY, "Tap to see today's calendar sessions and keep your streak alive!")
             putExtra(EXTRA_ALARM_STYLE, alarmStyle)
             putExtra(EXTRA_IS_DAILY_REPEAT, true)
+            putExtra(EXTRA_ALARM_KIND, KIND_DAILY)
             putExtra(EXTRA_NOTIF_ID, REQ_DAILY_REMINDER)
         }
-
         val pi = PendingIntent.getBroadcast(
             context,
             REQ_DAILY_REMINDER,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        scheduleExactOrAllowWhileIdle(alarmManager, triggerMs, pi)
+        Log.d(TAG, "Scheduled daily reminder at %02d:%02d (alarm=$alarmStyle)".format(hour, minute))
+    }
 
-        scheduleExactOrAllowWhileIdle(alarmManager, target.timeInMillis, pi)
-        Log.d(TAG, "Scheduled daily reminder for ${target.time} (alarm=$alarmStyle)")
+    fun scheduleNextWakeUpAlarm(
+        context: Context,
+        alarmManager: AlarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager,
+        hour: Int,
+        minute: Int
+    ) {
+        val triggerMs = nextDailyTargetMillis(hour, minute)
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            putExtra(EXTRA_TITLE, "Good Morning • Wake-Up Alarm")
+            putExtra(EXTRA_BODY, "Time to wake up and start your Full Mark study day strong!")
+            putExtra(EXTRA_ALARM_STYLE, true)
+            putExtra(EXTRA_IS_DAILY_REPEAT, true)
+            putExtra(EXTRA_ALARM_KIND, KIND_WAKE_UP)
+            putExtra(EXTRA_NOTIF_ID, REQ_WAKE_UP_ALARM)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQ_WAKE_UP_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleExactOrAllowWhileIdle(alarmManager, triggerMs, pi)
+        Log.d(TAG, "Scheduled wake-up alarm at %02d:%02d".format(hour, minute))
+    }
+
+    fun scheduleNextSleepAlarm(
+        context: Context,
+        alarmManager: AlarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager,
+        hour: Int,
+        minute: Int
+    ) {
+        val triggerMs = nextDailyTargetMillis(hour, minute)
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            putExtra(EXTRA_TITLE, "Bedtime • Sleep Alarm")
+            putExtra(EXTRA_BODY, "Time to sleep so your mind stays sharp for tomorrow's study!")
+            putExtra(EXTRA_ALARM_STYLE, true)
+            putExtra(EXTRA_IS_DAILY_REPEAT, true)
+            putExtra(EXTRA_ALARM_KIND, KIND_SLEEP)
+            putExtra(EXTRA_NOTIF_ID, REQ_SLEEP_ALARM)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQ_SLEEP_ALARM,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleExactOrAllowWhileIdle(alarmManager, triggerMs, pi)
+        Log.d(TAG, "Scheduled sleep alarm at %02d:%02d".format(hour, minute))
     }
 
     fun scheduleNextTeacherLessonReminder(
@@ -159,6 +229,7 @@ object StudyReminderScheduler {
             )
             putExtra(EXTRA_ALARM_STYLE, alarmStyle)
             putExtra(EXTRA_IS_DAILY_REPEAT, false)
+            putExtra(EXTRA_ALARM_KIND, KIND_TEACHER)
             putExtra(EXTRA_LESSON_ID, lesson.id)
             putExtra(EXTRA_LESSON_DAY, dayOfWeek)
             putExtra(EXTRA_NOTIF_ID, reqCode)
@@ -186,11 +257,11 @@ object StudyReminderScheduler {
         context.sendBroadcast(intent)
     }
 
-    private fun cancelDailyReminder(context: Context, alarmManager: AlarmManager) {
+    private fun cancelByRequestCode(context: Context, alarmManager: AlarmManager, reqCode: Int) {
         val intent = Intent(context, ReminderReceiver::class.java)
         val pi = PendingIntent.getBroadcast(
             context,
-            REQ_DAILY_REMINDER,
+            reqCode,
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
@@ -206,14 +277,7 @@ object StudyReminderScheduler {
         for (i in 0 until maxIdx) {
             for (d in Calendar.SUNDAY..Calendar.SATURDAY) {
                 val reqCode = REQ_TEACHER_BASE + (i * 10) + d
-                val intent = Intent(context, ReminderReceiver::class.java)
-                val pi = PendingIntent.getBroadcast(
-                    context,
-                    reqCode,
-                    intent,
-                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-                )
-                if (pi != null) alarmManager.cancel(pi)
+                cancelByRequestCode(context, alarmManager, reqCode)
             }
         }
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 import java.util.UUID
 
 data class TeacherLesson(
@@ -27,7 +28,20 @@ data class ReminderSettings(
     val dailyMinute: Int = 0,
     val teacherRemindersEnabled: Boolean = true,
     val planStartDateMillis: Long = defaultTodayStartMillis(),
-    val maxDailyStudyMinutes: Int = 120
+    val maxDailyStudyMinutes: Int = 120,
+    val wakeUpAlarmEnabled: Boolean = true,
+    val wakeUpHour: Int = 7,
+    val wakeUpMinute: Int = 0,
+    val sleepAlarmEnabled: Boolean = true,
+    val sleepHour: Int = 23,
+    val sleepMinute: Int = 0,
+    val studyYearEndDateMillis: Long = defaultStudyYearEndMillis()
+)
+
+data class StudentRoutineProfile(
+    val gender: String = "", // "", "male", "female", "other"
+    val age: Int = 17,
+    val onboardingCompleted: Boolean = false
 )
 
 fun defaultTodayStartMillis(): Long {
@@ -37,6 +51,48 @@ fun defaultTodayStartMillis(): Long {
     cal.set(Calendar.SECOND, 0)
     cal.set(Calendar.MILLISECOND, 0)
     return cal.timeInMillis
+}
+
+fun defaultStudyYearEndMillis(): Long {
+    val cal = Calendar.getInstance()
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    cal.add(Calendar.DAY_OF_YEAR, 36 * 7)
+    return cal.timeInMillis
+}
+
+fun computeRemainingStudyWeeks(endDateMillis: Long, nowMillis: Long = System.currentTimeMillis()): Int {
+    if (endDateMillis <= nowMillis) return 12
+    val diffDays = ((endDateMillis - nowMillis) / (24L * 60L * 60L * 1000L)).toInt()
+    return (diffDays / 7).coerceIn(4, 104)
+}
+
+fun formatDailyStudyDuration(totalMinutes: Int): String {
+    val clamped = totalMinutes.coerceIn(30, 600)
+    val h = clamped / 60
+    val m = clamped % 60
+    return when {
+        h > 0 && m > 0 -> "${h}h ${m}m"
+        h > 0 -> "${h}h"
+        else -> "${m}m"
+    }
+}
+
+fun formatShortDate(millis: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+    val month = cal.getDisplayName(Calendar.MONTH, Calendar.SHORT, Locale.getDefault()) ?: ""
+    val day = cal.get(Calendar.DAY_OF_MONTH)
+    val year = cal.get(Calendar.YEAR)
+    return "$month $day, $year"
+}
+
+fun formatGenderLabel(gender: String): String = when (gender.lowercase(Locale.ROOT)) {
+    "male" -> "Male"
+    "female" -> "Female"
+    "other" -> "Prefer not to say"
+    else -> "Not set"
 }
 
 object SchedulePreferences {
@@ -49,6 +105,16 @@ object SchedulePreferences {
     private const val KEY_TEACHER_REMINDERS = "reminder_teacher_enabled"
     private const val KEY_PLAN_START_MILLIS = "plan_start_millis"
     private const val KEY_MAX_DAILY_MINS = "max_daily_study_mins"
+    private const val KEY_WAKE_ENABLED = "alarm_wake_enabled"
+    private const val KEY_WAKE_HOUR = "alarm_wake_hour"
+    private const val KEY_WAKE_MINUTE = "alarm_wake_minute"
+    private const val KEY_SLEEP_ENABLED = "alarm_sleep_enabled"
+    private const val KEY_SLEEP_HOUR = "alarm_sleep_hour"
+    private const val KEY_SLEEP_MINUTE = "alarm_sleep_minute"
+    private const val KEY_STUDY_YEAR_END_MILLIS = "study_year_end_millis"
+    private const val KEY_GENDER = "student_gender"
+    private const val KEY_AGE = "student_age"
+    private const val KEY_ONBOARDING_COMPLETED = "student_onboarding_completed"
     private const val KEY_COACH_CAN_EDIT_PLAN = "coach_can_edit_plan"
     private const val KEY_PREFERRED_LANGUAGE = "preferred_language"
     private const val KEY_LAST_SYNCED_UID = "last_synced_firebase_uid"
@@ -86,6 +152,39 @@ object SchedulePreferences {
             else -> "AUTO"
         }
         prefs(context).edit().putString(KEY_PREFERRED_LANGUAGE, safe).apply()
+    }
+
+    fun loadStudentRoutineProfile(context: Context): StudentRoutineProfile {
+        val p = prefs(context)
+        val rawGender = p.getString(KEY_GENDER, "").orEmpty().lowercase(Locale.ROOT)
+        val safeGender = if (rawGender in setOf("male", "female", "other")) rawGender else ""
+        return StudentRoutineProfile(
+            gender = safeGender,
+            age = p.getInt(KEY_AGE, 17).coerceIn(8, 99),
+            onboardingCompleted = p.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        )
+    }
+
+    fun saveStudentRoutineProfile(context: Context, profile: StudentRoutineProfile) {
+        val safeGender = profile.gender.lowercase(Locale.ROOT).takeIf { it in setOf("male", "female", "other") }.orEmpty()
+        prefs(context).edit()
+            .putString(KEY_GENDER, safeGender)
+            .putInt(KEY_AGE, profile.age.coerceIn(8, 99))
+            .putBoolean(KEY_ONBOARDING_COMPLETED, profile.onboardingCompleted)
+            .apply()
+    }
+
+    fun formatStudentProfileForPrompt(
+        profile: StudentRoutineProfile,
+        settings: ReminderSettings
+    ): String {
+        val weeksLeft = computeRemainingStudyWeeks(settings.studyYearEndDateMillis)
+        val genderStr = if (profile.gender.isNotBlank()) formatGenderLabel(profile.gender) else "Not specified"
+        val dailyStr = formatDailyStudyDuration(settings.maxDailyStudyMinutes)
+        val wakeStr = DailyScheduleEngine.formatTime12h(settings.wakeUpHour, settings.wakeUpMinute)
+        val sleepStr = DailyScheduleEngine.formatTime12h(settings.sleepHour, settings.sleepMinute)
+        val endStr = formatShortDate(settings.studyYearEndDateMillis)
+        return "Gender: $genderStr | Age: ${profile.age} | Daily study goal: $dailyStr (${settings.maxDailyStudyMinutes} min/day) | Wake-up: $wakeStr | Sleep: $sleepStr | Studying year ends: $endStr (~$weeksLeft weeks left)"
     }
 
     fun loadTeacherLessons(context: Context): List<TeacherLesson> {
@@ -151,6 +250,8 @@ object SchedulePreferences {
             p.edit().putLong(KEY_PLAN_START_MILLIS, today).apply()
             today
         }
+        val storedEnd = p.getLong(KEY_STUDY_YEAR_END_MILLIS, 0L)
+        val endMillis = if (storedEnd > 0L) storedEnd else defaultStudyYearEndMillis()
         return ReminderSettings(
             dailyEnabled = p.getBoolean(KEY_DAILY_ENABLED, true),
             alarmStyle = p.getBoolean(KEY_ALARM_STYLE, false),
@@ -158,7 +259,14 @@ object SchedulePreferences {
             dailyMinute = p.getInt(KEY_DAILY_MINUTE, 0).coerceIn(0, 59),
             teacherRemindersEnabled = p.getBoolean(KEY_TEACHER_REMINDERS, true),
             planStartDateMillis = startMillis,
-            maxDailyStudyMinutes = p.getInt(KEY_MAX_DAILY_MINS, 120).coerceIn(45, 360)
+            maxDailyStudyMinutes = p.getInt(KEY_MAX_DAILY_MINS, 120).coerceIn(30, 600),
+            wakeUpAlarmEnabled = p.getBoolean(KEY_WAKE_ENABLED, true),
+            wakeUpHour = p.getInt(KEY_WAKE_HOUR, 7).coerceIn(0, 23),
+            wakeUpMinute = p.getInt(KEY_WAKE_MINUTE, 0).coerceIn(0, 59),
+            sleepAlarmEnabled = p.getBoolean(KEY_SLEEP_ENABLED, true),
+            sleepHour = p.getInt(KEY_SLEEP_HOUR, 23).coerceIn(0, 23),
+            sleepMinute = p.getInt(KEY_SLEEP_MINUTE, 0).coerceIn(0, 59),
+            studyYearEndDateMillis = endMillis
         )
     }
 
@@ -170,7 +278,14 @@ object SchedulePreferences {
             .putInt(KEY_DAILY_MINUTE, settings.dailyMinute.coerceIn(0, 59))
             .putBoolean(KEY_TEACHER_REMINDERS, settings.teacherRemindersEnabled)
             .putLong(KEY_PLAN_START_MILLIS, settings.planStartDateMillis)
-            .putInt(KEY_MAX_DAILY_MINS, settings.maxDailyStudyMinutes.coerceIn(45, 360))
+            .putInt(KEY_MAX_DAILY_MINS, settings.maxDailyStudyMinutes.coerceIn(30, 600))
+            .putBoolean(KEY_WAKE_ENABLED, settings.wakeUpAlarmEnabled)
+            .putInt(KEY_WAKE_HOUR, settings.wakeUpHour.coerceIn(0, 23))
+            .putInt(KEY_WAKE_MINUTE, settings.wakeUpMinute.coerceIn(0, 59))
+            .putBoolean(KEY_SLEEP_ENABLED, settings.sleepAlarmEnabled)
+            .putInt(KEY_SLEEP_HOUR, settings.sleepHour.coerceIn(0, 23))
+            .putInt(KEY_SLEEP_MINUTE, settings.sleepMinute.coerceIn(0, 59))
+            .putLong(KEY_STUDY_YEAR_END_MILLIS, settings.studyYearEndDateMillis)
             .apply()
     }
 

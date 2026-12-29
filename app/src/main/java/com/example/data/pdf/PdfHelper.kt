@@ -7,8 +7,9 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-const val MAX_INLINE_PDF_BYTES = 18 * 1024 * 1024 // Stay safely below 20MB Gemini inline limit
-const val MAX_TOTAL_INLINE_PDF_BYTES = 18 * 1024 * 1024 // Combined inline cap across all PDFs in one request
+const val MAX_INLINE_PDF_BYTES = 25 * 1024 * 1024 // Allow PDF attachments up to 25 MB
+const val MAX_TOTAL_INLINE_PDF_BYTES = 25 * 1024 * 1024 // Combined cap across all PDFs in one request
+const val LARGE_PDF_WARNING_BYTES = 18 * 1024 * 1024 // Soft heads-up threshold for very large inline payloads
 
 data class SelectedPdfPayload(
     val fileName: String,
@@ -84,33 +85,40 @@ object PdfHelper {
         }.getOrDefault(0)
 
         var exceededLimit = reportedSize > MAX_INLINE_PDF_BYTES
+        var outOfMemory = false
         var actualReadSize = 0L
         val bytes: ByteArray? = if (exceededLimit) {
             null
         } else {
-            resolver.openInputStream(uri)?.use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    total += read
-                    if (total > MAX_INLINE_PDF_BYTES) {
-                        exceededLimit = true
-                        actualReadSize = total.toLong()
-                        return@use null
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_INLINE_PDF_BYTES) {
+                            exceededLimit = true
+                            actualReadSize = total.toLong()
+                            return@use null
+                        }
+                        out.write(buffer, 0, read)
                     }
-                    out.write(buffer, 0, read)
+                    actualReadSize = total.toLong()
+                    out.toByteArray()
                 }
-                actualReadSize = total.toLong()
-                out.toByteArray()
+            } catch (_: OutOfMemoryError) {
+                outOfMemory = true
+                null
             }
         }
 
         val finalSize = maxOf(reportedSize, actualReadSize)
         val validationError: String? = when {
-            exceededLimit -> "\"$fileName\" exceeds 18 MB (${formatFileSize(finalSize)}). Please remove it or use a compressed PDF."
+            outOfMemory -> "\"$fileName\" ran out of memory while loading. Please close other apps or use a compressed PDF."
+            exceededLimit -> "\"$fileName\" exceeds 25 MB (${formatFileSize(finalSize)}). Please remove it or use a compressed PDF."
             bytes == null || bytes.isEmpty() -> "\"$fileName\" could not be read or is empty. Please pick another PDF."
             !hasPdfHeader(bytes) -> "\"$fileName\" doesn't appear to be a valid PDF file."
             else -> null

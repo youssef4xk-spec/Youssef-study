@@ -19,6 +19,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val body = intent.getStringExtra(StudyReminderScheduler.EXTRA_BODY) ?: "Open your daily study schedule."
         val alarmStyle = intent.getBooleanExtra(StudyReminderScheduler.EXTRA_ALARM_STYLE, false)
         val isDailyRepeat = intent.getBooleanExtra(StudyReminderScheduler.EXTRA_IS_DAILY_REPEAT, false)
+        val alarmKind = intent.getStringExtra(StudyReminderScheduler.EXTRA_ALARM_KIND)
         val lessonId = intent.getStringExtra(StudyReminderScheduler.EXTRA_LESSON_ID)
         val lessonDay = intent.getIntExtra(StudyReminderScheduler.EXTRA_LESSON_DAY, -1)
         val notifId = intent.getIntExtra(StudyReminderScheduler.EXTRA_NOTIF_ID, 1001)
@@ -59,16 +60,32 @@ class ReminderReceiver : BroadcastReceiver() {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(notifId, builder.build())
 
-        // Reschedule recurring daily / weekly reminder
+        // Reschedule recurring daily / wake-up / sleep / weekly teacher alarm
         if (isDailyRepeat) {
             val settings = SchedulePreferences.loadReminderSettings(context)
-            if (settings.dailyEnabled) {
-                StudyReminderScheduler.scheduleNextDailyReminder(
-                    context = context,
-                    hour = settings.dailyHour,
-                    minute = settings.dailyMinute,
-                    alarmStyle = settings.alarmStyle
-                )
+            when (alarmKind) {
+                StudyReminderScheduler.KIND_WAKE_UP -> if (settings.wakeUpAlarmEnabled) {
+                    StudyReminderScheduler.scheduleNextWakeUpAlarm(
+                        context = context,
+                        hour = settings.wakeUpHour,
+                        minute = settings.wakeUpMinute
+                    )
+                }
+                StudyReminderScheduler.KIND_SLEEP -> if (settings.sleepAlarmEnabled) {
+                    StudyReminderScheduler.scheduleNextSleepAlarm(
+                        context = context,
+                        hour = settings.sleepHour,
+                        minute = settings.sleepMinute
+                    )
+                }
+                else -> if (settings.dailyEnabled) {
+                    StudyReminderScheduler.scheduleNextDailyReminder(
+                        context = context,
+                        hour = settings.dailyHour,
+                        minute = settings.dailyMinute,
+                        alarmStyle = settings.alarmStyle
+                    )
+                }
             }
         } else if (!lessonId.isNullOrBlank() && lessonDay in 1..7) {
             val lessons = SchedulePreferences.loadTeacherLessons(context)

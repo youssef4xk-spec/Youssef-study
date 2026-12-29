@@ -48,6 +48,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.computeRemainingStudyWeeks
+import com.example.data.pdf.LARGE_PDF_WARNING_BYTES
 import com.example.data.pdf.MAX_TOTAL_INLINE_PDF_BYTES
 import com.example.data.pdf.PdfHelper
 import com.example.data.pdf.SelectedPdfPayload
@@ -95,11 +97,19 @@ fun AddPdfSheet(
 
     var subjectHint by remember { mutableStateOf("") }
     var goalNote by remember { mutableStateOf("") }
-    var totalWeeks by remember(state.planMeta?.totalWeeks) {
-        mutableIntStateOf(state.planMeta?.totalWeeks ?: 36)
+    val defaultWeeks = remember(state.planMeta?.totalWeeks, state.reminderSettings.studyYearEndDateMillis) {
+        state.planMeta?.totalWeeks
+            ?: computeRemainingStudyWeeks(state.reminderSettings.studyYearEndDateMillis).coerceIn(12, 52)
     }
-    var hoursPerWeek by remember(state.planMeta?.targetHoursPerWeek) {
-        mutableIntStateOf(state.planMeta?.targetHoursPerWeek ?: 10)
+    val defaultHoursPerWeek = remember(state.planMeta?.targetHoursPerWeek, state.reminderSettings.maxDailyStudyMinutes) {
+        state.planMeta?.targetHoursPerWeek
+            ?: ((state.reminderSettings.maxDailyStudyMinutes * 7) / 60).coerceIn(4, 60)
+    }
+    var totalWeeks by remember(defaultWeeks) {
+        mutableIntStateOf(defaultWeeks)
+    }
+    var hoursPerWeek by remember(defaultHoursPerWeek) {
+        mutableIntStateOf(defaultHoursPerWeek)
     }
 
     val pdfLauncher = rememberLauncherForActivityResult(
@@ -206,7 +216,7 @@ fun AddPdfSheet(
                             color = IceWhite
                         )
                         Text(
-                            text = "Long-press files to multi-select for the same subject • Up to 18 MB total",
+                            text = "Long-press files to multi-select for the same subject • Up to 25 MB total",
                             style = MaterialTheme.typography.labelSmall,
                             color = MistSecondary
                         )
@@ -229,7 +239,7 @@ fun AddPdfSheet(
                             )
                             Text(
                                 text = buildString {
-                                    append("${PdfHelper.formatFileSize(totalBytes)} / 18 MB")
+                                    append("${PdfHelper.formatFileSize(totalBytes)} / 25 MB")
                                     if (totalPages > 0) append(" • $totalPages p.")
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -459,6 +469,15 @@ fun AddPdfSheet(
                         )
                     }
                 }
+            }
+
+            // Large PDF heads-up when between 18 MB and 25 MB
+            if (isCombinedValid && totalBytes > LARGE_PDF_WARNING_BYTES) {
+                StatusGlassBanner(
+                    text = "Large PDF (${PdfHelper.formatFileSize(totalBytes)}): analysis may take 1–2 min. If the AI server rejects it after encoding, try a compressed copy.",
+                    isLoading = false,
+                    isError = false
+                )
             }
 
             // Live status or Error box

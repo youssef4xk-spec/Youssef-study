@@ -80,6 +80,13 @@ import com.example.auth.FirestoreAppDataSync
 import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
+import com.example.data.local.DailyScheduleEngine
+import com.example.data.local.ReminderSettings
+import com.example.data.local.StudentRoutineProfile
+import com.example.data.local.computeRemainingStudyWeeks
+import com.example.data.local.formatDailyStudyDuration
+import com.example.data.local.formatGenderLabel
+import com.example.data.local.formatShortDate
 import com.example.ui.StudyLanguage
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassButton
@@ -104,12 +111,15 @@ fun ProfileScreen(
     account: LocalAccount,
     accountStore: LocalAccountStore,
     preferredLanguage: StudyLanguage,
+    studentProfile: StudentRoutineProfile,
+    reminderSettings: ReminderSettings,
     booksCount: Int,
     completedTasksCount: Int,
     totalTasksCount: Int,
     teacherLessonsCount: Int,
     onSelectLanguage: (StudyLanguage) -> Unit,
     onOpenTeacherSchedule: () -> Unit,
+    onOpenRoutineEditor: () -> Unit,
     onAccountUpdated: (LocalAccount) -> Unit,
     onBack: () -> Unit,
     onSignOut: () -> Unit,
@@ -658,6 +668,23 @@ fun ProfileScreen(
                             icon = Icons.Rounded.Alarm,
                             onClick = onOpenTeacherSchedule,
                             testTag = "profile_alarms_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        val wakeTxt = DailyScheduleEngine.formatTime12h(reminderSettings.wakeUpHour, reminderSettings.wakeUpMinute)
+                        val sleepTxt = DailyScheduleEngine.formatTime12h(reminderSettings.sleepHour, reminderSettings.sleepMinute)
+                        val weeksLeft = computeRemainingStudyWeeks(reminderSettings.studyYearEndDateMillis)
+                        Text(
+                            text = "${formatGenderLabel(studentProfile.gender)} • Age ${studentProfile.age} • ${formatDailyStudyDuration(reminderSettings.maxDailyStudyMinutes)}/day\n" +
+                                "Wake: $wakeTxt (${if (reminderSettings.wakeUpAlarmEnabled) "Alarm ON" else "OFF"}) • Sleep: $sleepTxt (${if (reminderSettings.sleepAlarmEnabled) "Alarm ON" else "OFF"})\n" +
+                                "Study year ends: ${formatShortDate(reminderSettings.studyYearEndDateMillis)} (~${weeksLeft}w left)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MistSecondary
+                        )
+                        LiquidGlassSecondaryButton(
+                            text = "Edit Routine, Wake/Sleep & Year End",
+                            icon = Icons.Rounded.School,
+                            onClick = onOpenRoutineEditor,
+                            testTag = "profile_edit_routine_button",
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
