@@ -130,12 +130,16 @@ object FirestoreAppDataSync {
         val (_, root) = userRoot(context) ?: return
         val docId = safeDocId(bookId) ?: return
         runSafely("deleteBookAndTasks") {
-            taskIdsToDelete.forEach { taskId ->
-                safeDocId(taskId)?.let { tid ->
-                    root.collection(TASKS).document(tid).delete().await()
-                }
+            val db = FirestoreUserSync.getDb(context) ?: return@runSafely
+            val taskRefs = taskIdsToDelete.mapNotNull { tid ->
+                safeDocId(tid)?.let { root.collection(TASKS).document(it) }
             }
-            root.collection(BOOKS).document(docId).delete().await()
+            val allRefs = taskRefs + root.collection(BOOKS).document(docId)
+            allRefs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
         }
     }
 
@@ -174,12 +178,14 @@ object FirestoreAppDataSync {
     suspend fun replaceAllTasks(context: Context, tasks: List<StudyTaskEntity>) {
         val (_, root) = userRoot(context) ?: return
         runSafely("replaceAllTasks") {
+            val db = FirestoreUserSync.getDb(context) ?: return@runSafely
             val existing = root.collection(TASKS).get().await()
             val keepIds = tasks.mapNotNull { safeDocId(it.id) }.toSet()
-            existing.documents.forEach { doc ->
-                if (doc.id !in keepIds) {
-                    doc.reference.delete().await()
-                }
+            val toDelete = existing.documents.filter { it.id !in keepIds }
+            toDelete.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
             }
             upsertTasksBatch(context, tasks)
         }
@@ -229,6 +235,11 @@ object FirestoreAppDataSync {
             val lastUid = SchedulePreferences.loadLastSyncedFirebaseUid(context)
             if (lastUid != null && lastUid != uid) {
                 repository.clearAllUserLocalData()
+                SchedulePreferences.saveTeacherLessonsRawJson(context, "[]")
+                SchedulePreferences.saveReminderSettings(context, ReminderSettings())
+                SchedulePreferences.saveCoachCanEditPlan(context, true)
+                SchedulePreferences.savePreferredLanguageName(context, "AUTO")
+                restoredSettings = true
             }
             SchedulePreferences.saveLastSyncedFirebaseUid(context, uid)
 

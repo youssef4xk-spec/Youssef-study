@@ -81,7 +81,7 @@ fun BooksLibraryScreen(
                 ) {
                     Column {
                         Text(
-                            text = "LOCAL PDF LIBRARY",
+                            text = "CLOUD-SYNCED LIBRARY",
                             style = MaterialTheme.typography.labelMedium,
                             color = GlacierCyan
                         )

@@ -31,7 +31,8 @@ object FirestoreUserSync {
     suspend fun upsertUserProfile(
         context: Context,
         account: LocalAccount,
-        providerHint: String? = null
+        providerHint: String? = null,
+        allowClearFields: Boolean = false
     ): Result<String> {
         val user = EmailAuthHelper.getCurrentUser(context)
             ?: return Result.failure(IllegalStateException("No authenticated Firebase user to sync."))
@@ -56,12 +57,27 @@ object FirestoreUserSync {
         return try {
             val snapshot = docRef.get().await()
             if (snapshot.exists()) {
+                val resolvedName = if (!allowClearFields && safeDisplayName == "Student") {
+                    snapshot.getString("displayName")?.takeIf { it.isNotBlank() } ?: safeDisplayName
+                } else {
+                    safeDisplayName
+                }
+                val resolvedGoal = if (!allowClearFields && safeGoal.isEmpty()) {
+                    snapshot.getString("gradeOrGoal").orEmpty().take(80)
+                } else {
+                    safeGoal
+                }
+                val resolvedBio = if (!allowClearFields && safeBio.isEmpty()) {
+                    snapshot.getString("bio").orEmpty().take(200)
+                } else {
+                    safeBio
+                }
                 val updates = mutableMapOf<String, Any>(
-                    "displayName" to safeDisplayName,
+                    "displayName" to resolvedName,
                     "email" to safeEmail,
                     "isEmailVerified" to isVerified,
-                    "gradeOrGoal" to safeGoal,
-                    "bio" to safeBio,
+                    "gradeOrGoal" to resolvedGoal,
+                    "bio" to resolvedBio,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.update(updates).await()

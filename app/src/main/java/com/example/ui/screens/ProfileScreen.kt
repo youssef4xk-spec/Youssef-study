@@ -471,7 +471,11 @@ fun ProfileScreen(
                                         profileIsError = false
                                         profileMessage = "Profile saved!"
                                         scope.launch {
-                                            FirestoreUserSync.upsertUserProfile(context, res.account)
+                                            FirestoreUserSync.upsertUserProfile(
+                                                context = context,
+                                                account = res.account,
+                                                allowClearFields = true
+                                            )
                                         }
                                     }
                                     is AuthResult.Error -> {

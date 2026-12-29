@@ -138,8 +138,9 @@ fun AuthScreen(
                         rawDisplayName = name,
                         isEmailVerified = true
                     )
-                    FirestoreUserSync.upsertUserProfile(context, account, "email")
-                    onAuthSuccess(account)
+                    val merged = FirestoreUserSync.pullUserProfile(context, accountStore, account) ?: account
+                    FirestoreUserSync.upsertUserProfile(context, merged, "email")
+                    onAuthSuccess(merged)
                 }
             },
             onBack = {
@@ -205,8 +206,9 @@ fun AuthScreen(
                                 rawDisplayName = resolvedName,
                                 isEmailVerified = true
                             )
-                            FirestoreUserSync.upsertUserProfile(context, account, "email")
-                            onAuthSuccess(account)
+                            val merged = FirestoreUserSync.pullUserProfile(context, accountStore, account) ?: account
+                            FirestoreUserSync.upsertUserProfile(context, merged, "email")
+                            onAuthSuccess(merged)
                         }
                     }.onFailure { err ->
                         errorMessage = err.message ?: "Log in failed. Please try again."

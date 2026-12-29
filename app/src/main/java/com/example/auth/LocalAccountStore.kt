@@ -206,11 +206,25 @@ class LocalAccountStore(private val context: Context) {
         if (safeId.isEmpty()) return@withContext AuthResult.Error("Invalid account ID.")
 
         try {
+            val maxDim = 512
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, bounds)
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return@withContext AuthResult.Error("Could not read that photo.")
+            }
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= maxDim ||
+                bounds.outHeight / (sampleSize * 2) >= maxDim
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@withContext AuthResult.Error("Could not read that photo.")
 
-            val maxDim = 512
             val scaled = if (rawBitmap.width > maxDim || rawBitmap.height > maxDim) {
                 val ratio = minOf(maxDim.toFloat() / rawBitmap.width, maxDim.toFloat() / rawBitmap.height)
                 Bitmap.createScaledBitmap(
