@@ -246,6 +246,8 @@ private fun YoussefStudyApp(
                         state = state,
                         onSelectLanguage = viewModel::setPreferredLanguage,
                         onToggleWebSearch = viewModel::toggleCoachWebSearch,
+                        onToggleCanEditPlan = viewModel::toggleCoachCanEditPlan,
+                        onUndoCoachEdit = viewModel::undoLastCoachPlanEdit,
                         onAttachPhoto = viewModel::attachCoachPhotoFromUri,
                         onClearPendingPhoto = viewModel::clearCoachPendingImage,
                         onGenerateCoachPhoto = viewModel::requestCoachDiagramPhoto,

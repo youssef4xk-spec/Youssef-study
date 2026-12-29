@@ -38,12 +38,14 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EditCalendar
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -99,6 +102,8 @@ fun CoachFocusScreen(
     state: StudyUiState,
     onSelectLanguage: (StudyLanguage) -> Unit,
     onToggleWebSearch: () -> Unit,
+    onToggleCanEditPlan: () -> Unit,
+    onUndoCoachEdit: () -> Unit,
     onAttachPhoto: (Uri) -> Unit,
     onClearPendingPhoto: () -> Unit,
     onGenerateCoachPhoto: (String) -> Unit,
@@ -127,18 +132,24 @@ fun CoachFocusScreen(
     }
 
     val quickPrompts = if (state.preferredLanguage == StudyLanguage.ARABIC) {
-        listOf(
-            "اشرح لي الدرس القادم ببساطة",
-            "ابحث في جوجل عن ملخص سهل",
-            "اعمل اختبار 5 أسئلة مع الإجابة"
-        )
+        buildList {
+            if (state.hasPlan && state.coachCanEditPlan) {
+                add("أجّل المهمة القادمة أسبوعاً")
+            }
+            add("اشرح لي الدرس القادم ببساطة")
+            add("ابحث في جوجل عن ملخص سهل")
+            add("اعمل اختبار 5 أسئلة مع الإجابة")
+        }
     } else {
-        listOf(
-            "اشرح لي الدرس القادم",
-            "Search Google for examples",
-            "What should I study today?",
-            "Make a 5-question quiz"
-        )
+        buildList {
+            if (state.hasPlan && state.coachCanEditPlan) {
+                add("Move next task to next week")
+            }
+            add("اشرح لي الدرس القادم")
+            add("Search Google for examples")
+            add("What should I study today?")
+            add("Make a 5-question quiz")
+        }
     }
 
     val timer = state.focusTimer
@@ -288,6 +299,13 @@ fun CoachFocusScreen(
                         accent = PeriwinkleIris,
                         onClick = onToggleWebSearch
                     )
+                    LiquidGlassChip(
+                        label = if (state.coachCanEditPlan) "Can Edit Plan ON" else "Can Edit Plan OFF",
+                        selected = state.coachCanEditPlan,
+                        accent = AuroraMint,
+                        onClick = onToggleCanEditPlan,
+                        modifier = Modifier.testTag("coach_edit_permission_chip")
+                    )
                 }
             }
 
@@ -313,7 +331,7 @@ fun CoachFocusScreen(
                 item {
                     LiquidGlassCard(cornerRadius = 22.dp, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Ask anything in Arabic or English, turn on Google Search for web sources, attach a homework photo with the gallery icon, or tap the image icon to request a diagram photo.",
+                            text = "Ask anything in Arabic or English, turn on Google Search for web sources, attach a homework photo, or ask me to edit your study plan (add, move, rename, complete, or remove tasks) while Can Edit Plan is ON.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MistSecondary,
                             modifier = Modifier.padding(18.dp)
@@ -328,6 +346,8 @@ fun CoachFocusScreen(
                 val sources = state.coachSourcesByMessage[message.id].orEmpty()
                 val note = state.coachNotesByMessage[message.id]
                 val generatedPhoto = state.coachPhotosByMessage[message.id]
+                val planEdits = state.coachPlanEditsByMessage[message.id].orEmpty()
+                val canUndoThis = state.undoableCoachEditMessageId == message.id
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -335,7 +355,11 @@ fun CoachFocusScreen(
                 ) {
                     LiquidGlassCard(
                         cornerRadius = 20.dp,
-                        accentTint = if (isUser) GlacierCyan else PeriwinkleIris,
+                        accentTint = when {
+                            isUser -> GlacierCyan
+                            planEdits.isNotEmpty() -> AuroraMint
+                            else -> PeriwinkleIris
+                        },
                         modifier = Modifier.widthIn(max = 520.dp)
                     ) {
                         CompositionLocalProvider(
@@ -345,11 +369,81 @@ fun CoachFocusScreen(
                                 modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (planEdits.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        GlassBadge(
+                                            text = "PLAN UPDATED • ${planEdits.size}",
+                                            accent = AuroraMint
+                                        )
+                                        if (canUndoThis) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(Color.White.copy(alpha = 0.09f))
+                                                    .border(1.dp, CoralRose.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                                    .clickable(onClick = onUndoCoachEdit)
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    .testTag("coach_undo_plan_edit_button"),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                                    contentDescription = "Undo plan edit",
+                                                    tint = CoralRose,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Undo",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = IceWhite
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = message.content,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = IceWhite
                                 )
+                                if (planEdits.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(AuroraMint.copy(alpha = 0.1f))
+                                            .border(1.dp, AuroraMint.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        planEdits.forEach { change ->
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.EditCalendar,
+                                                    contentDescription = null,
+                                                    tint = AuroraMint,
+                                                    modifier = Modifier
+                                                        .padding(top = 2.dp)
+                                                        .size(13.dp)
+                                                )
+                                                Text(
+                                                    text = change,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = IceWhite.copy(alpha = 0.92f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 if (generatedPhoto != null) {
                                     Image(
                                         bitmap = generatedPhoto.asImageBitmap(),

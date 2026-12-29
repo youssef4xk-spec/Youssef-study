@@ -656,6 +656,7 @@ class StudyAiService {
         tasks: List<StudyTaskEntity>,
         teacherLessons: List<TeacherLesson>,
         recentMessages: List<CoachMessageEntity>,
+        canEditPlan: Boolean = true,
         onChunk: (String) -> Unit
     ): CoachChatResult {
         val completed = tasks.count { it.isCompleted }
@@ -669,6 +670,11 @@ class StudyAiService {
             .joinToString("\n") { "- W${it.weekNumber}: ${it.title} [${it.bookTitle}]" }
             .ifBlank { "All scheduled tasks complete!" }
         val lessonsText = DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)
+        val editPermissionNote = if (canEditPlan) {
+            "Plan editing permission: ON. The student allows you to add, edit, move, reschedule, rename, delete, or complete tasks when they ask."
+        } else {
+            "Plan editing permission: OFF. Do NOT claim you edited the plan; if the student asks to modify tasks or weeks, politely remind them to tap 'Can Edit Plan' above the chat to enable it."
+        }
 
         val history = mutableListOf<Content>()
         history.add(
@@ -678,6 +684,7 @@ class StudyAiService {
                     System context for Full Mark AI Coach:
                     ${languageTutorRule(language)}
                     You support Arabic and English seamlessly, including explanations, quizzes, photo problem-solving, and Google Search when enabled.
+                    $editPermissionNote
                     Uploaded books:
                     $bookSummary
                     Teacher lessons schedule:

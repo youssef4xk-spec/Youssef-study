@@ -191,10 +191,13 @@ data class StudyUiState(
     val examSheetState: ExamSheetState = ExamSheetState.Hidden,
     val coachReplyState: CoachReplyState = CoachReplyState.Idle,
     val coachWebSearchEnabled: Boolean = true,
+    val coachCanEditPlan: Boolean = true,
     val coachPendingImage: Bitmap? = null,
     val coachSourcesByMessage: Map<Long, List<WebSourceLink>> = emptyMap(),
     val coachNotesByMessage: Map<Long, String> = emptyMap(),
     val coachPhotosByMessage: Map<Long, Bitmap> = emptyMap(),
+    val coachPlanEditsByMessage: Map<Long, List<String>> = emptyMap(),
+    val undoableCoachEditMessageId: Long? = null,
     val coachImageGenState: VisualPhotoState = VisualPhotoState.Idle,
     val focusTimer: FocusTimerState = FocusTimerState(),
     val statusBanner: String? = null

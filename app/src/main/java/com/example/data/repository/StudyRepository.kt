@@ -15,6 +15,32 @@ class StudyRepository(private val dao: StudyDao) {
 
     suspend fun getBooksSnapshot(): List<StudyBookEntity> = dao.getBooksSnapshot()
     suspend fun getTasksSnapshot(): List<StudyTaskEntity> = dao.getAllTasksSnapshot()
+    suspend fun getPlanMetaSnapshot(): StudyPlanMetaEntity? = dao.getPlanMetaSnapshot()
+
+    suspend fun upsertPlanMeta(meta: StudyPlanMetaEntity) {
+        dao.upsertPlanMeta(meta)
+    }
+
+    suspend fun insertTask(task: StudyTaskEntity): Long = dao.insertTask(task)
+
+    suspend fun updateTask(task: StudyTaskEntity) {
+        dao.updateTask(task)
+    }
+
+    suspend fun restorePlanSnapshot(
+        meta: StudyPlanMetaEntity?,
+        tasks: List<StudyTaskEntity>
+    ) {
+        val validBookIds = dao.getBooksSnapshot().map { it.id }.toSet()
+        dao.clearTasks()
+        val safeTasks = tasks.filter { it.bookId in validBookIds }
+        if (safeTasks.isNotEmpty()) {
+            dao.insertTasks(safeTasks)
+        }
+        if (meta != null) {
+            dao.upsertPlanMeta(meta)
+        }
+    }
 
     suspend fun saveGeneratedPlan(
         meta: StudyPlanMetaEntity,

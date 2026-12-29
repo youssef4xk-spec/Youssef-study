@@ -49,6 +49,7 @@ object SchedulePreferences {
     private const val KEY_TEACHER_REMINDERS = "reminder_teacher_enabled"
     private const val KEY_PLAN_START_MILLIS = "plan_start_millis"
     private const val KEY_MAX_DAILY_MINS = "max_daily_study_mins"
+    private const val KEY_COACH_CAN_EDIT_PLAN = "coach_can_edit_plan"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -137,5 +138,12 @@ object SchedulePreferences {
             .putLong(KEY_PLAN_START_MILLIS, settings.planStartDateMillis)
             .putInt(KEY_MAX_DAILY_MINS, settings.maxDailyStudyMinutes.coerceIn(45, 360))
             .apply()
+    }
+
+    fun loadCoachCanEditPlan(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_COACH_CAN_EDIT_PLAN, true)
+
+    fun saveCoachCanEditPlan(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_COACH_CAN_EDIT_PLAN, enabled).apply()
     }
 }

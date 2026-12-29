@@ -4,12 +4,16 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface StudyDao {
     @Query("SELECT * FROM plan_meta WHERE id = 1")
     fun observePlanMeta(): Flow<StudyPlanMetaEntity?>
+
+    @Query("SELECT * FROM plan_meta WHERE id = 1")
+    suspend fun getPlanMetaSnapshot(): StudyPlanMetaEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlanMeta(meta: StudyPlanMetaEntity)
@@ -33,7 +37,13 @@ interface StudyDao {
     suspend fun getAllTasksSnapshot(): List<StudyTaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTask(task: StudyTaskEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTasks(tasks: List<StudyTaskEntity>)
+
+    @Update
+    suspend fun updateTask(task: StudyTaskEntity)
 
     @Query("UPDATE study_tasks SET isCompleted = :completed WHERE id = :taskId")
     suspend fun updateTaskCompletion(taskId: Long, completed: Boolean)

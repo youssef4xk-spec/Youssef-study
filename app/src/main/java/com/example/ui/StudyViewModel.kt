@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.CoachPlanEditor
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
 import com.example.data.local.ReminderSettings
@@ -41,20 +42,24 @@ private const val TAG = "StudyViewModel"
 class StudyViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = StudyRepository(StudyDatabase.getInstance(application).studyDao())
     private val aiService = StudyAiService()
+    private val coachPlanEditor = CoachPlanEditor()
     private val mediaExamAi = StudyMediaAndExamAi()
 
     private val _uiState = MutableStateFlow(StudyUiState())
     val uiState: StateFlow<StudyUiState> = _uiState.asStateFlow()
 
     private var timerJob: Job? = null
+    private var lastCoachEditSnapshot: Pair<StudyPlanMetaEntity?, List<StudyTaskEntity>>? = null
 
     init {
         val loadedLessons = SchedulePreferences.loadTeacherLessons(application)
         val loadedSettings = SchedulePreferences.loadReminderSettings(application)
+        val loadedCoachCanEdit = SchedulePreferences.loadCoachCanEditPlan(application)
         _uiState.update {
             it.copy(
                 teacherLessons = loadedLessons,
-                reminderSettings = loadedSettings
+                reminderSettings = loadedSettings,
+                coachCanEditPlan = loadedCoachCanEdit
             )
         }
         runCatching { StudyReminderScheduler.rescheduleAll(application) }
@@ -200,6 +205,45 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleCoachWebSearch() {
         _uiState.update { it.copy(coachWebSearchEnabled = !it.coachWebSearchEnabled) }
+    }
+
+    fun toggleCoachCanEditPlan() {
+        val next = !_uiState.value.coachCanEditPlan
+        SchedulePreferences.saveCoachCanEditPlan(getApplication(), next)
+        _uiState.update {
+            it.copy(
+                coachCanEditPlan = next,
+                statusBanner = if (next) {
+                    "AI Coach can now edit your study plan when you ask."
+                } else {
+                    "AI Coach plan editing turned off (read-only mode)."
+                }
+            )
+        }
+    }
+
+    fun undoLastCoachPlanEdit() {
+        val snapshot = lastCoachEditSnapshot ?: return
+        viewModelScope.launch {
+            try {
+                repository.restorePlanSnapshot(snapshot.first, snapshot.second)
+                lastCoachEditSnapshot = null
+                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+                _uiState.update {
+                    it.copy(
+                        undoableCoachEditMessageId = null,
+                        statusBanner = "Undid the last AI Coach plan edit."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed undoing coach plan edit", e)
+                _uiState.update {
+                    it.copy(statusBanner = "Could not undo that edit. Please try again.")
+                }
+            }
+        }
     }
 
     fun attachCoachPhotoFromUri(uri: Uri) {
@@ -877,6 +921,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             clean
         }
         val useSearch = currentSnapshot.coachWebSearchEnabled
+        val canEditPlan = currentSnapshot.coachCanEditPlan
         val priorHistory = currentSnapshot.coachMessages.toList()
         _uiState.update {
             it.copy(
@@ -891,6 +936,70 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 ensureFirebaseReady()
                 val state = _uiState.value
+
+                // Check if the user is asking AI Coach to edit their study plan (when permitted)
+                if (canEditPlan && pendingImage == null && CoachPlanEditor.looksLikePlanEditIntent(clean)) {
+                    val currentMeta = repository.getPlanMetaSnapshot()
+                    val currentBooks = repository.getBooksSnapshot()
+                    val currentTasks = repository.getTasksSnapshot()
+
+                    val decision = runCatching {
+                        runWithAppCheckRetry {
+                            coachPlanEditor.analyzeEditRequest(
+                                userMessage = clean,
+                                language = state.preferredLanguage,
+                                meta = currentMeta,
+                                books = currentBooks,
+                                tasks = currentTasks,
+                                recentMessages = priorHistory
+                            )
+                        }
+                    }.getOrElse { err ->
+                        if (err is CancellationException && err !is TimeoutCancellationException) throw err
+                        if (isAppCheckError(err)) throw err
+                        Log.w(TAG, "Plan editor check failed; falling back to normal coach reply", err)
+                        null
+                    }
+
+                    if (decision != null && decision.isPlanEditRequest) {
+                        if (decision.operations.isNotEmpty()) {
+                            val plan = CoachPlanEditor.computePlanEditChanges(
+                                currentMeta = currentMeta,
+                                books = currentBooks,
+                                currentTasks = currentTasks,
+                                operations = decision.operations
+                            )
+                            if (plan.changeSummaries.isNotEmpty()) {
+                                lastCoachEditSnapshot = currentMeta to currentTasks
+                                plan.updatedMeta?.let { repository.upsertPlanMeta(it) }
+                                plan.tasksToUpdate.forEach { repository.updateTask(it) }
+                                plan.tasksToInsert.forEach { repository.insertTask(it) }
+                                plan.taskIdsToDelete.forEach { repository.deleteTask(it) }
+                                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+
+                                val confirmation = decision.replyMessage.ifBlank {
+                                    "Done! I updated your study plan (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
+                                }
+                                val msgId = repository.addCoachMessage("model", confirmation)
+                                _uiState.update { current ->
+                                    current.copy(
+                                        coachReplyState = CoachReplyState.Idle,
+                                        coachPlanEditsByMessage = current.coachPlanEditsByMessage + (msgId to plan.changeSummaries),
+                                        undoableCoachEditMessageId = msgId,
+                                        statusBanner = "Plan updated by AI Coach (${plan.changeSummaries.size} change${if (plan.changeSummaries.size == 1) "" else "s"})."
+                                    )
+                                }
+                                return@launch
+                            }
+                        }
+                        if (decision.replyMessage.isNotBlank()) {
+                            repository.addCoachMessage("model", decision.replyMessage)
+                            _uiState.update { it.copy(coachReplyState = CoachReplyState.Idle) }
+                            return@launch
+                        }
+                    }
+                }
+
                 val result = runWithAppCheckRetry {
                     aiService.chatCoachWithExtras(
                         userMessage = clean,
@@ -901,6 +1010,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                         tasks = state.tasks,
                         teacherLessons = state.teacherLessons,
                         recentMessages = priorHistory,
+                        canEditPlan = canEditPlan,
                         onChunk = { partial ->
                             _uiState.update { it.copy(coachReplyState = CoachReplyState.Streaming(partial)) }
                         }
