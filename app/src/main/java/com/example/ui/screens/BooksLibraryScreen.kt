@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,7 +67,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ChapterProgressHelper
 import com.example.data.local.StudyBookEntity
+import com.example.data.local.StudyTaskEntity
 import com.example.data.pdf.MergedPdfResult
 import com.example.data.pdf.PdfHelper
 import com.example.ui.StudyUiState
@@ -74,6 +77,7 @@ import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassButton
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.LiquidGlassSecondaryButton
+import com.example.ui.sheets.BookChaptersSheet
 import com.example.ui.theme.AbyssDeep
 import com.example.ui.theme.AuroraMint
 import com.example.ui.theme.CoralRose
@@ -95,6 +99,10 @@ fun BooksLibraryScreen(
     onMergeLibraryBooks: (List<StudyBookEntity>, String) -> Unit,
     onMergeDevicePdfUris: (List<Uri>, String) -> Unit,
     onDismissMergedPdf: () -> Unit,
+    onToggleChapterTeacherCovered: (bookId: Long, chapterName: String, covered: Boolean) -> Unit,
+    onToggleTaskTeacherCovered: (StudyTaskEntity) -> Unit,
+    onSetAllChaptersTeacherCovered: (bookId: Long, covered: Boolean) -> Unit,
+    onPrioritizeTeacherChapters: (bookId: Long) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -103,6 +111,7 @@ fun BooksLibraryScreen(
     val scope = rememberCoroutineScope()
 
     var bookToDelete by remember { mutableStateOf<StudyBookEntity?>(null) }
+    var activeChaptersBookId by remember { mutableStateOf<Long?>(null) }
     var selectedBookIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showMergeTitleDialog by remember { mutableStateOf(false) }
     var mergeTitleInput by remember { mutableStateOf("Merged_Study_Pack") }
@@ -348,7 +357,9 @@ fun BooksLibraryScreen(
             }
 
             items(state.books, key = { it.id }) { book ->
-                val bookTasks = state.tasks.filter { it.bookId == book.id }
+                val bookTasks = remember(state.tasks, book.id) { state.tasks.filter { it.bookId == book.id } }
+                val bookChapters = remember(bookTasks) { ChapterProgressHelper.groupTasksByChapter(bookTasks) }
+                val teacherDoneChapters = remember(bookChapters) { bookChapters.count { it.isAllTeacherCovered } }
                 val doneCount = bookTasks.count { it.isCompleted }
                 val progress = if (bookTasks.isEmpty()) 0f else doneCount.toFloat() / bookTasks.size
                 val isSelected = book.id in selectedBookIds
@@ -496,6 +507,20 @@ fun BooksLibraryScreen(
                                     .height(6.dp)
                                     .clip(CircleShape)
                                     .background(if (progress >= 1f) AuroraMint else accent)
+                            )
+                        }
+
+                        if (!selectionMode && bookChapters.isNotEmpty()) {
+                            LiquidGlassSecondaryButton(
+                                text = if (teacherDoneChapters > 0) {
+                                    "Chapters ($teacherDoneChapters/${bookChapters.size} Teacher Done)"
+                                } else {
+                                    "Chapters (${bookChapters.size}) • Mark Teacher Done"
+                                },
+                                icon = Icons.Rounded.School,
+                                onClick = { activeChaptersBookId = book.id },
+                                testTag = "book_chapters_button_${book.id}",
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -686,6 +711,26 @@ fun BooksLibraryScreen(
         )
     }
 
+    activeChaptersBookId?.let { targetBookId ->
+        val targetBook = state.books.firstOrNull { it.id == targetBookId }
+        if (targetBook != null) {
+            val targetTasks = remember(state.tasks, targetBookId) {
+                state.tasks.filter { it.bookId == targetBookId }
+            }
+            BookChaptersSheet(
+                book = targetBook,
+                bookTasks = targetTasks,
+                onToggleChapterTeacherCovered = onToggleChapterTeacherCovered,
+                onToggleTaskTeacherCovered = onToggleTaskTeacherCovered,
+                onSetAllChaptersTeacherCovered = onSetAllChaptersTeacherCovered,
+                onPrioritizeTeacherChapters = onPrioritizeTeacherChapters,
+                onDismiss = { activeChaptersBookId = null }
+            )
+        } else {
+            activeChaptersBookId = null
+        }
+    }
+
     bookToDelete?.let { book ->
         AlertDialog(
             onDismissRequest = { bookToDelete = null },
@@ -698,6 +743,7 @@ fun BooksLibraryScreen(
                 TextButton(
                     onClick = {
                         selectedBookIds = selectedBookIds - book.id
+                        if (activeChaptersBookId == book.id) activeChaptersBookId = null
                         onDeleteBook(book)
                         bookToDelete = null
                     }

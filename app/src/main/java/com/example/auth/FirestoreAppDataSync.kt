@@ -561,6 +561,8 @@ object FirestoreAppDataSync {
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
+    private fun Any?.asLong(default: Long = 0L): Long = (this as? Number)?.toLong() ?: default
+
     private fun parsePlanMeta(data: Map<String, Any>?): StudyPlanMetaEntity? {
         if (data == null) return null
         val title = (data["yearTitle"] as? String)?.takeIf { it.isNotBlank() } ?: return null
@@ -568,27 +570,27 @@ object FirestoreAppDataSync {
             id = 1,
             yearTitle = title,
             strategySummary = data["strategySummary"] as? String ?: "",
-            totalWeeks = ((data["totalWeeks"] as? Long) ?: 36L).toInt().coerceIn(4, 104),
-            targetHoursPerWeek = ((data["targetHoursPerWeek"] as? Long) ?: 10L).toInt().coerceIn(1, 60),
-            lastUpdatedMs = (data["lastUpdatedMs"] as? Long) ?: System.currentTimeMillis()
+            totalWeeks = data["totalWeeks"].asLong(36L).toInt().coerceIn(4, 104),
+            targetHoursPerWeek = data["targetHoursPerWeek"].asLong(10L).toInt().coerceIn(1, 60),
+            lastUpdatedMs = data["lastUpdatedMs"].asLong(System.currentTimeMillis())
         )
     }
 
     private fun parseBook(data: Map<String, Any>?): StudyBookEntity? {
         if (data == null) return null
-        val localId = (data["localId"] as? Long)?.takeIf { it > 0L } ?: return null
+        val localId = data["localId"].asLong(0L).takeIf { it > 0L } ?: return null
         val title = (data["title"] as? String)?.takeIf { it.isNotBlank() } ?: return null
         return StudyBookEntity(
             id = localId,
             title = title,
             subject = data["subject"] as? String ?: "",
             fileName = data["fileName"] as? String ?: "Study.pdf",
-            fileSizeBytes = (data["fileSizeBytes"] as? Long) ?: 0L,
-            pageCount = ((data["pageCount"] as? Long) ?: 0L).toInt(),
+            fileSizeBytes = data["fileSizeBytes"].asLong(0L),
+            pageCount = data["pageCount"].asLong(0L).toInt(),
             summary = data["summary"] as? String ?: "",
-            chapterCount = ((data["chapterCount"] as? Long) ?: 0L).toInt(),
+            chapterCount = data["chapterCount"].asLong(0L).toInt(),
             accentKey = data["accentKey"] as? String ?: "cyan",
-            addedAtMs = (data["addedAtMs"] as? Long) ?: System.currentTimeMillis(),
+            addedAtMs = data["addedAtMs"].asLong(System.currentTimeMillis()),
             assignedTerm = (data["assignedTerm"] as? String)?.takeIf { it in VALID_BOOK_TERMS } ?: "ALL",
             teacherCoveredTopics = data["teacherCoveredTopics"] as? String ?: ""
         )
@@ -596,8 +598,8 @@ object FirestoreAppDataSync {
 
     private fun parseTask(data: Map<String, Any>?): StudyTaskEntity? {
         if (data == null) return null
-        val localId = (data["localId"] as? Long)?.takeIf { it > 0L } ?: return null
-        val bookId = (data["bookId"] as? Long)?.takeIf { it > 0L } ?: return null
+        val localId = data["localId"].asLong(0L).takeIf { it > 0L } ?: return null
+        val bookId = data["bookId"].asLong(0L).takeIf { it > 0L } ?: return null
         val title = (data["title"] as? String)?.takeIf { it.isNotBlank() } ?: return null
         return StudyTaskEntity(
             id = localId,
@@ -609,27 +611,27 @@ object FirestoreAppDataSync {
             chapterName = data["chapterName"] as? String ?: "",
             description = data["description"] as? String ?: "",
             term = (data["term"] as? String)?.takeIf { it in VALID_TERMS } ?: "TERM_1",
-            weekNumber = ((data["weekNumber"] as? Long) ?: 1L).toInt().coerceIn(1, 104),
-            estimatedMinutes = ((data["estimatedMinutes"] as? Long) ?: 45L).toInt().coerceIn(5, 360),
+            weekNumber = data["weekNumber"].asLong(1L).toInt().coerceIn(1, 104),
+            estimatedMinutes = data["estimatedMinutes"].asLong(45L).toInt().coerceIn(5, 360),
             taskType = (data["taskType"] as? String)?.takeIf { it in VALID_TYPES } ?: "LEARN",
             priority = (data["priority"] as? String)?.takeIf { it in VALID_PRIORITIES } ?: "CORE",
             isCompleted = data["isCompleted"] as? Boolean ?: false,
             aiExplanation = data["aiExplanation"] as? String,
             examPassed = data["examPassed"] as? Boolean ?: false,
-            lastExamScorePercent = ((data["lastExamScorePercent"] as? Long) ?: 0L).toInt().coerceIn(0, 100),
+            lastExamScorePercent = data["lastExamScorePercent"].asLong(0L).toInt().coerceIn(0, 100),
             teacherCovered = data["teacherCovered"] as? Boolean ?: false
         )
     }
 
     private fun parseCoachMessage(data: Map<String, Any>?): CoachMessageEntity? {
         if (data == null) return null
-        val localId = (data["localId"] as? Long)?.takeIf { it > 0L } ?: return null
+        val localId = data["localId"].asLong(0L).takeIf { it > 0L } ?: return null
         val content = (data["content"] as? String)?.takeIf { it.isNotBlank() } ?: return null
         return CoachMessageEntity(
             id = localId,
             role = if (data["role"] == "model") "model" else "user",
             content = content,
-            timestampMs = (data["timestampMs"] as? Long) ?: System.currentTimeMillis(),
+            timestampMs = data["timestampMs"].asLong(System.currentTimeMillis()),
             planDiffJson = data["planDiffJson"] as? String,
             sessionId = (data["sessionId"] as? String)?.takeIf { it.isNotBlank() } ?: "default",
             attachmentName = data["attachmentName"] as? String,
@@ -639,18 +641,18 @@ object FirestoreAppDataSync {
 
     private fun parseFlashcard(data: Map<String, Any>?): FlashcardEntity? {
         if (data == null) return null
-        val localId = (data["localId"] as? Long)?.takeIf { it > 0L } ?: return null
+        val localId = data["localId"].asLong(0L).takeIf { it > 0L } ?: return null
         val q = (data["frontQuestion"] as? String)?.takeIf { it.isNotBlank() } ?: return null
         val a = (data["backAnswer"] as? String)?.takeIf { it.isNotBlank() } ?: return null
         return FlashcardEntity(
             id = localId,
-            bookId = (data["bookId"] as? Long) ?: 0L,
+            bookId = data["bookId"].asLong(0L),
             subject = data["subject"] as? String ?: "",
             chapterName = data["chapterName"] as? String ?: "",
             frontQuestion = q,
             backAnswer = a,
-            createdAtMs = (data["createdAtMs"] as? Long) ?: System.currentTimeMillis(),
-            lastShownAtMs = (data["lastShownAtMs"] as? Long) ?: 0L
+            createdAtMs = data["createdAtMs"].asLong(System.currentTimeMillis()),
+            lastShownAtMs = data["lastShownAtMs"].asLong(0L)
         )
     }
 

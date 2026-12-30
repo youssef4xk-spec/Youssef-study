@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -75,6 +76,7 @@ fun TaskDetailSheet(
     onSelectLanguage: (StudyLanguage) -> Unit,
     onDismiss: () -> Unit,
     onToggleComplete: () -> Unit,
+    onToggleChapterTeacherCovered: () -> Unit,
     onExplainClick: () -> Unit,
     onStartExamClick: () -> Unit,
     onGeneratePhotoClick: () -> Unit,
@@ -250,6 +252,18 @@ fun TaskDetailSheet(
                 },
                 onClick = onToggleComplete,
                 testTag = "sheet_toggle_task_button",
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            LiquidGlassSecondaryButton(
+                text = if (task.teacherCovered) {
+                    if (isAr) "شرحه المعلم ✓ (اضغط لإلغاء تحديد الفصل)" else "Chapter Done by Teacher (Tap to Unmark)"
+                } else {
+                    if (isAr) "تحديد هذا الفصل كمكتمل مع المعلم" else "Mark Chapter Done by Teacher"
+                },
+                icon = Icons.Rounded.School,
+                onClick = onToggleChapterTeacherCovered,
+                testTag = "sheet_teacher_covered_button",
                 modifier = Modifier.fillMaxWidth()
             )
 

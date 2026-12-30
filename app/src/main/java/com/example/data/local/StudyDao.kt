@@ -36,6 +36,9 @@ interface StudyDao {
     @Query("UPDATE study_books SET localFilePath = :path WHERE id = :bookId")
     suspend fun updateBookLocalFilePath(bookId: Long, path: String?)
 
+    @Query("UPDATE study_books SET teacherCoveredTopics = :topics WHERE id = :bookId")
+    suspend fun updateBookTeacherCoveredTopics(bookId: Long, topics: String)
+
     @Query("SELECT * FROM study_tasks ORDER BY weekNumber ASC, id ASC")
     fun observeAllTasks(): Flow<List<StudyTaskEntity>>
 
@@ -53,6 +56,15 @@ interface StudyDao {
 
     @Query("UPDATE study_tasks SET isCompleted = :completed WHERE id = :taskId")
     suspend fun updateTaskCompletion(taskId: Long, completed: Boolean)
+
+    @Query("UPDATE study_tasks SET teacherCovered = :covered WHERE id = :taskId")
+    suspend fun updateTaskTeacherCovered(taskId: Long, covered: Boolean)
+
+    @Query("UPDATE study_tasks SET teacherCovered = :covered WHERE bookId = :bookId AND TRIM(chapterName) = TRIM(:chapterName)")
+    suspend fun updateChapterTeacherCovered(bookId: Long, chapterName: String, covered: Boolean)
+
+    @Query("UPDATE study_tasks SET teacherCovered = :covered WHERE bookId = :bookId")
+    suspend fun updateBookAllChaptersTeacherCovered(bookId: Long, covered: Boolean)
 
     @Query("UPDATE study_tasks SET isCompleted = :completed, examPassed = :examPassed, lastExamScorePercent = :scorePercent WHERE id = :taskId")
     suspend fun updateTaskExamResult(taskId: Long, completed: Boolean, examPassed: Boolean, scorePercent: Int)

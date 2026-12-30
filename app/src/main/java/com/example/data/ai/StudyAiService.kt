@@ -273,7 +273,7 @@ class StudyAiService {
         val safeAssignedTerm = assignedTerm.trim().uppercase().takeIf { it in setOf("TERM_1", "TERM_2", "TERM_3", "TERM_4") } ?: "ALL"
         val safeTeacherCovered = teacherCoveredTopics.trim()
         val safeDailyMinutes = dailyStudyMinutes.coerceIn(30, 600)
-        val derivedHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(4, 70)
+        val derivedHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(1, 60)
         val dailyHoursLabel = com.example.data.local.formatHoursPerDayLabel(safeDailyMinutes)
         val ranges = com.example.data.local.termWeekRanges(safeTotalWeeks, safeTerms)
         val termScheduleText = ranges.joinToString("\n") { (key, start, end) ->
@@ -707,10 +707,18 @@ $termScheduleText
         val bookSummary = if (books.isEmpty()) {
             "No books uploaded yet."
         } else {
-            books.joinToString("\n") { "- ${it.title} (${it.subject}): ${it.summary}" }
+            books.joinToString("\n") {
+                val teacherNote = if (it.teacherCoveredTopics.isNotBlank()) {
+                    " | Already finished by teacher: ${it.teacherCoveredTopics}"
+                } else ""
+                "- ${it.title} (${it.subject}): ${it.summary}$teacherNote"
+            }
         }
         val nextUp = tasks.filter { !it.isCompleted }.take(5)
-            .joinToString("\n") { "- W${it.weekNumber}: ${it.title} [${it.bookTitle}]" }
+            .joinToString("\n") {
+                val badge = if (it.teacherCovered) " [Teacher Done]" else ""
+                "- W${it.weekNumber}: ${it.title} [${it.bookTitle}]$badge"
+            }
             .ifBlank { "All scheduled tasks complete!" }
         val lessonsText = DailyScheduleEngine.formatTeacherLessonsForPrompt(teacherLessons)
         val editPermissionNote = if (canEditPlan) {

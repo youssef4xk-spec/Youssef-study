@@ -354,6 +354,32 @@ test("Invalid backup payloads and shadow fields are rejected", async () => {
   await assertFails(root.collection("books").doc("1").set(validBook(ALICE_UID, { extraField: "bad" })));
   await assertFails(root.collection("tasks").doc("10").set(validTask(ALICE_UID, { term: "TERM_9" })));
   await assertFails(root.collection("coachMessages").doc("5").set(validCoachMessage(ALICE_UID, { role: "system" })));
+  // Chapter teacher-done updates & boundaries
+  await assertSucceeds(
+    root.collection("books").doc("2").set(
+      validBook(ALICE_UID, { localId: 2, teacherCoveredTopics: "A".repeat(2000) })
+    )
+  );
+  await assertFails(
+    root.collection("books").doc("2").set(
+      validBook(ALICE_UID, { localId: 2, teacherCoveredTopics: "A".repeat(2001) })
+    )
+  );
+  await assertSucceeds(
+    root.collection("tasks").doc("11").set(
+      validTask(ALICE_UID, { localId: 11, teacherCovered: false })
+    )
+  );
+  await assertSucceeds(
+    root.collection("appData").doc("planMeta").set(
+      validPlanMeta(ALICE_UID, { targetHoursPerWeek: 60 })
+    )
+  );
+  await assertFails(
+    root.collection("appData").doc("planMeta").set(
+      validPlanMeta(ALICE_UID, { targetHoursPerWeek: 61 })
+    )
+  );
 });
 
 test("Admin read requires verified email matching admin address", async () => {

@@ -153,9 +153,12 @@ private fun FullMarkRoot(
                 val vm: StudyViewModel = viewModel(key = account.id)
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 var cloudChecked by remember(account.id) {
+                    val activeUid = EmailAuthHelper.getCurrentUser(context)?.uid
+                    val lastSyncedUid = SchedulePreferences.loadLastSyncedFirebaseUid(context)
                     mutableStateOf(
-                        SchedulePreferences.loadStudentRoutineProfile(context).onboardingCompleted ||
-                            EmailAuthHelper.getCurrentUser(context) == null
+                        activeUid == null ||
+                            (lastSyncedUid == activeUid &&
+                                SchedulePreferences.loadStudentRoutineProfile(context).onboardingCompleted)
                     )
                 }
                 var showRoutineEditor by remember(account.id) { mutableStateOf(false) }
@@ -325,6 +328,10 @@ private fun YoussefStudyApp(
                         onMergeLibraryBooks = viewModel::mergeLibraryBooks,
                         onMergeDevicePdfUris = viewModel::mergeDevicePdfUris,
                         onDismissMergedPdf = viewModel::dismissMergedPdfResult,
+                        onToggleChapterTeacherCovered = viewModel::toggleChapterTeacherCovered,
+                        onToggleTaskTeacherCovered = viewModel::toggleTaskTeacherCovered,
+                        onSetAllChaptersTeacherCovered = viewModel::setAllChaptersTeacherCovered,
+                        onPrioritizeTeacherChapters = viewModel::prioritizeTeacherCoveredChapters,
                         onShowMessage = viewModel::showStatusMessage
                     )
                     AppTab.COACH -> CoachFocusScreen(
@@ -431,6 +438,9 @@ private fun YoussefStudyApp(
                 onSelectLanguage = viewModel::setPreferredLanguage,
                 onDismiss = viewModel::dismissTaskDetail,
                 onToggleComplete = { viewModel.toggleTask(task) },
+                onToggleChapterTeacherCovered = {
+                    viewModel.toggleChapterTeacherCovered(task.bookId, task.chapterName, !task.teacherCovered)
+                },
                 onExplainClick = viewModel::explainSelectedTask,
                 onStartExamClick = viewModel::startExamForSelectedTask,
                 onGeneratePhotoClick = viewModel::generateVisualPhotoForSelectedTask,

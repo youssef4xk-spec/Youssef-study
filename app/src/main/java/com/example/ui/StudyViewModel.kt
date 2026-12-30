@@ -15,6 +15,7 @@ import com.example.data.ai.CoachPlanEditor
 import com.example.data.ai.PlanEditDiff
 import com.example.data.ai.StudyAiService
 import com.example.data.ai.StudyMediaAndExamAi
+import com.example.data.local.ChapterProgressHelper
 import com.example.data.local.DailyScheduleEngine
 import com.example.data.local.FlashcardEntity
 import com.example.data.local.ReminderSettings
@@ -859,7 +860,7 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
                     yearTitle = generated.yearTitle,
                     strategySummary = generated.strategySummary,
                     totalWeeks = totalWeeks.coerceIn(12, 52),
-                    targetHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(4, 70)
+                    targetHoursPerWeek = ((safeDailyMinutes * 7) / 60).coerceIn(1, 60)
                 )
                 val storedFileName = if (pdfs.size == 1) {
                     pdfs.first().fileName
@@ -973,6 +974,111 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             repository.toggleTask(task.id, updated.isCompleted)
             FirestoreAppDataSync.upsertTask(getApplication(), updated)
         }
+    }
+
+    fun toggleChapterTeacherCovered(bookId: Long, chapterName: String, covered: Boolean) {
+        val cleanChapter = chapterName.trim().ifBlank { "General" }
+        viewModelScope.launch {
+            repository.setChapterTeacherCovered(bookId, cleanChapter, covered)
+            syncBookTeacherProgressToCloud(bookId)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (covered) {
+                        "Marked \"$cleanChapter\" as done by teacher."
+                    } else {
+                        "Unmarked \"$cleanChapter\" as teacher-done."
+                    }
+                )
+            }
+        }
+    }
+
+    fun toggleTaskTeacherCovered(task: StudyTaskEntity) {
+        val nextCovered = !task.teacherCovered
+        viewModelScope.launch {
+            repository.setTaskTeacherCovered(task.id, nextCovered)
+            syncBookTeacherProgressToCloud(task.bookId, listOf(task.id))
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (nextCovered) {
+                        "Marked \"${task.title}\" as done by teacher."
+                    } else {
+                        "Unmarked \"${task.title}\" as teacher-done."
+                    }
+                )
+            }
+        }
+    }
+
+    fun setAllChaptersTeacherCovered(bookId: Long, covered: Boolean) {
+        viewModelScope.launch {
+            repository.setBookAllChaptersTeacherCovered(bookId, covered)
+            syncBookTeacherProgressToCloud(bookId)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (covered) {
+                        "Marked all chapters in this book as done by teacher."
+                    } else {
+                        "Cleared teacher-done marks for this book."
+                    }
+                )
+            }
+        }
+    }
+
+    fun prioritizeTeacherCoveredChapters(bookId: Long) {
+        viewModelScope.launch {
+            val book = repository.getBooksSnapshot().firstOrNull { it.id == bookId } ?: return@launch
+            val bookTasks = repository.getTasksSnapshot().filter { it.bookId == bookId }
+            if (bookTasks.size <= 1) return@launch
+            val totalWeeks = (_uiState.value.planMeta?.totalWeeks ?: 36).coerceIn(4, 104)
+            val numTerms = _uiState.value.reminderSettings.numberOfTerms.coerceIn(1, 4)
+            val reordered = ChapterProgressHelper.prioritizeTeacherCoveredTasks(
+                tasks = bookTasks,
+                totalWeeks = totalWeeks,
+                numberOfTerms = numTerms,
+                assignedTerm = book.assignedTerm
+            )
+            val originalById = bookTasks.associateBy { it.id }
+            val changed = reordered.filter { updated ->
+                val prev = originalById[updated.id]
+                prev != null && (prev.weekNumber != updated.weekNumber || prev.term != updated.term)
+            }
+            if (changed.isEmpty()) {
+                _uiState.update {
+                    it.copy(statusBanner = "Teacher-done chapters are already scheduled first!")
+                }
+                return@launch
+            }
+            repository.updateTasks(changed)
+            FirestoreAppDataSync.upsertTasksBatch(getApplication(), changed)
+            runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+            _uiState.update {
+                it.copy(
+                    statusBanner = "Moved teacher-done chapters to the start of \"${book.title}\"."
+                )
+            }
+        }
+    }
+
+    private suspend fun syncBookTeacherProgressToCloud(
+        bookId: Long,
+        onlyTaskIds: List<Long>? = null
+    ) {
+        val allBookTasks = repository.getTasksSnapshot().filter { it.bookId == bookId }
+        val summary = ChapterProgressHelper.buildTeacherCoveredTopicsSummary(allBookTasks)
+        repository.updateBookTeacherCoveredTopics(bookId, summary)
+        val updatedBook = repository.getBooksSnapshot().firstOrNull { it.id == bookId }
+        if (updatedBook != null) {
+            FirestoreAppDataSync.upsertBook(getApplication(), updatedBook.copy(teacherCoveredTopics = summary))
+        }
+        val tasksToSync = if (onlyTaskIds != null) {
+            val idSet = onlyTaskIds.toSet()
+            allBookTasks.filter { it.id in idSet }
+        } else {
+            allBookTasks
+        }
+        FirestoreAppDataSync.upsertTasksBatch(getApplication(), tasksToSync)
     }
 
     fun deleteBook(book: StudyBookEntity) {

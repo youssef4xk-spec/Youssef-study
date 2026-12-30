@@ -104,6 +104,28 @@ class StudyRepository(private val dao: StudyDao) {
         dao.updateTaskCompletion(taskId, completed)
     }
 
+    suspend fun setTaskTeacherCovered(taskId: Long, covered: Boolean) {
+        dao.updateTaskTeacherCovered(taskId, covered)
+    }
+
+    suspend fun setChapterTeacherCovered(bookId: Long, chapterName: String, covered: Boolean) {
+        dao.updateChapterTeacherCovered(bookId, chapterName, covered)
+    }
+
+    suspend fun setBookAllChaptersTeacherCovered(bookId: Long, covered: Boolean) {
+        dao.updateBookAllChaptersTeacherCovered(bookId, covered)
+    }
+
+    suspend fun updateBookTeacherCoveredTopics(bookId: Long, topics: String) {
+        dao.updateBookTeacherCoveredTopics(bookId, topics.take(2000))
+    }
+
+    suspend fun updateTasks(tasks: List<StudyTaskEntity>) {
+        if (tasks.isNotEmpty()) {
+            dao.insertTasks(tasks)
+        }
+    }
+
     suspend fun updateTaskExamResult(taskId: Long, completed: Boolean, examPassed: Boolean, scorePercent: Int) {
         dao.updateTaskExamResult(taskId, completed, examPassed, scorePercent.coerceIn(0, 100))
     }
