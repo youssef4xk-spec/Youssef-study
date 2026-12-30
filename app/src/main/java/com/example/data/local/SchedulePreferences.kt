@@ -212,9 +212,25 @@ object SchedulePreferences {
     private const val KEY_FLASHCARD_ENABLED = "flashcard_reminder_enabled"
     private const val KEY_FLASHCARD_HOUR = "flashcard_reminder_hour"
     private const val KEY_FLASHCARD_MINUTE = "flashcard_reminder_minute"
+    private const val KEY_PENDING_CLOUD_SYNC = "pending_cloud_sync"
+    private const val KEY_LAST_CLOUD_SYNC_MS = "last_cloud_sync_ms"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun hasPendingCloudSync(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PENDING_CLOUD_SYNC, false)
+
+    fun setPendingCloudSync(context: Context, pending: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PENDING_CLOUD_SYNC, pending).apply()
+    }
+
+    fun loadLastCloudSyncMs(context: Context): Long =
+        prefs(context).getLong(KEY_LAST_CLOUD_SYNC_MS, 0L)
+
+    fun saveLastCloudSyncMs(context: Context, timestampMs: Long) {
+        prefs(context).edit().putLong(KEY_LAST_CLOUD_SYNC_MS, timestampMs).apply()
+    }
 
     fun loadTeacherLessonsRawJson(context: Context): String =
         prefs(context).getString(KEY_LESSONS, "[]").orEmpty().ifBlank { "[]" }

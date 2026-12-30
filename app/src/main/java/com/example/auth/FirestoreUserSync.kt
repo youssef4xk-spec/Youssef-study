@@ -45,7 +45,6 @@ object FirestoreUserSync {
 
         val safeDisplayName = account.username.trim().ifBlank { user.displayName.orEmpty() }.ifBlank { "Student" }.take(120)
         val safeEmail = user.email?.trim()?.takeIf { it.isNotBlank() } ?: account.email.trim().take(254)
-        val isVerified = user.isEmailVerified
         val safeGoal = account.gradeOrGoal.trim().take(80)
         val safeBio = account.bio.trim().take(200)
         val provider = when (providerHint) {
@@ -54,8 +53,10 @@ object FirestoreUserSync {
         }
 
         val docRef = db.collection(COLLECTION_USERS).document(uid)
-        return try {
+        suspend fun executeWrite(): Result<String> {
             val snapshot = docRef.get().await()
+            val refreshedUser = EmailAuthHelper.getCurrentUser(context) ?: user
+            val verifiedNow = refreshedUser.isEmailVerified
             if (snapshot.exists()) {
                 val resolvedName = if (!allowClearFields && safeDisplayName == "Student") {
                     snapshot.getString("displayName")?.takeIf { it.isNotBlank() } ?: safeDisplayName
@@ -75,7 +76,7 @@ object FirestoreUserSync {
                 val updates = mutableMapOf<String, Any>(
                     "displayName" to resolvedName,
                     "email" to safeEmail,
-                    "isEmailVerified" to isVerified,
+                    "isEmailVerified" to verifiedNow,
                     "gradeOrGoal" to resolvedGoal,
                     "bio" to resolvedBio,
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -87,7 +88,7 @@ object FirestoreUserSync {
                     "userId" to uid,
                     "displayName" to safeDisplayName,
                     "email" to safeEmail,
-                    "isEmailVerified" to isVerified,
+                    "isEmailVerified" to verifiedNow,
                     "gradeOrGoal" to safeGoal,
                     "bio" to safeBio,
                     "provider" to provider,
@@ -97,13 +98,41 @@ object FirestoreUserSync {
                 docRef.set(payload).await()
                 Log.d(TAG, "Created Firestore profile for uid=$uid (provider=$provider)")
             }
-            Result.success(uid)
+            return Result.success(uid)
+        }
+
+        return try {
+            executeWrite()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAuthOrPermissionError(e)) {
+                runCatching { user.reload().await() }
+                runCatching { user.getIdToken(true).await() }
+                try {
+                    return executeWrite()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (retryErr: Exception) {
+                    Log.w(TAG, "Firestore user sync retry failed for path=$COLLECTION_USERS/$uid: ${retryErr.message}", retryErr)
+                    return Result.failure(retryErr)
+                }
+            }
             Log.w(TAG, "Firestore user sync failed for path=$COLLECTION_USERS/$uid: ${e.message}", e)
             Result.failure(e)
         }
+    }
+
+    internal fun isAuthOrPermissionError(error: Throwable): Boolean {
+        val code = (error as? com.google.firebase.firestore.FirebaseFirestoreException)?.code
+        if (code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+            code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAUTHENTICATED
+        ) {
+            return true
+        }
+        val msg = error.message.orEmpty()
+        return msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
+            msg.contains("UNAUTHENTICATED", ignoreCase = true)
     }
 
     suspend fun pullUserProfile(
@@ -115,7 +144,11 @@ object FirestoreUserSync {
         val uid = user.uid.takeIf { it.isNotBlank() } ?: return null
         val db = getDb(context) ?: return null
         return try {
-            val snap = db.collection(COLLECTION_USERS).document(uid).get().await()
+            val snap = runCatching {
+                db.collection(COLLECTION_USERS).document(uid).get(com.google.firebase.firestore.Source.SERVER).await()
+            }.getOrElse {
+                db.collection(COLLECTION_USERS).document(uid).get().await()
+            }
             if (!snap.exists()) return null
             val displayName = snap.getString("displayName")
             val gradeOrGoal = snap.getString("gradeOrGoal")

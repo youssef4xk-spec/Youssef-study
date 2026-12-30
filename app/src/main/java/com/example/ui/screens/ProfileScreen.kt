@@ -37,11 +37,14 @@ import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,6 +78,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.auth.AuthResult
+import com.example.auth.CloudSyncStatus
 import com.example.auth.EmailAuthHelper
 import com.example.auth.FirestoreAppDataSync
 import com.example.auth.FirestoreUserSync
@@ -117,6 +121,8 @@ fun ProfileScreen(
     completedTasksCount: Int,
     totalTasksCount: Int,
     teacherLessonsCount: Int,
+    cloudSyncStatus: CloudSyncStatus,
+    onSyncNowClick: () -> Unit,
     onSelectLanguage: (StudyLanguage) -> Unit,
     onOpenTeacherSchedule: () -> Unit,
     onOpenRoutineEditor: () -> Unit,
@@ -388,6 +394,91 @@ fun ProfileScreen(
                             ProfileStatPill("Done", "$completedTasksCount/$totalTasksCount", AuroraMint, Modifier.weight(1f))
                             ProfileStatPill("Lessons", "$teacherLessonsCount", PeriwinkleIris, Modifier.weight(1f))
                         }
+                    }
+                }
+            }
+
+            // Firebase Cloud Backup & Sync Card
+            item {
+                val hasError = !cloudSyncStatus.lastError.isNullOrBlank()
+                val syncAccent = when {
+                    hasError -> CoralRose
+                    cloudSyncStatus.isSyncing -> PeriwinkleIris
+                    cloudSyncStatus.isSignedInToFirebase -> AuroraMint
+                    else -> CoralRose
+                }
+                val syncBadgeText = when {
+                    cloudSyncStatus.isSyncing -> "SYNCING..."
+                    hasError -> "SYNC ISSUE"
+                    !cloudSyncStatus.isSignedInToFirebase -> "NOT CONNECTED"
+                    cloudSyncStatus.hasPendingLocalChanges -> "PENDING SYNC"
+                    else -> "BACKED UP"
+                }
+                LiquidGlassCard(
+                    cornerRadius = 24.dp,
+                    accentTint = syncAccent,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (hasError || !cloudSyncStatus.isSignedInToFirebase) {
+                                        Icons.Rounded.CloudOff
+                                    } else {
+                                        Icons.Rounded.CloudDone
+                                    },
+                                    contentDescription = null,
+                                    tint = syncAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text("Firebase Cloud Backup", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                            }
+                            GlassBadge(text = syncBadgeText, accent = syncAccent)
+                        }
+
+                        Text(
+                            text = "Books, chapters, teacher progress, tasks, exams, chats, flashcards, alarms, and settings sync to your account so updates or reinstalls keep your data.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MistSecondary
+                        )
+
+                        if (cloudSyncStatus.lastSyncedAtMs > 0L) {
+                            Text(
+                                text = "Saved in cloud: ${cloudSyncStatus.cloudBooksCount} books • ${cloudSyncStatus.cloudTasksCount} sessions • ${cloudSyncStatus.cloudMessagesCount} chats • ${cloudSyncStatus.cloudFlashcardsCount} flashcards",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AuroraMint
+                            )
+                        }
+
+                        cloudSyncStatus.lastError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CoralRose
+                            )
+                        }
+
+                        LiquidGlassSecondaryButton(
+                            text = if (cloudSyncStatus.isSyncing) "Syncing With Firebase..." else "Back Up & Sync Now",
+                            icon = if (cloudSyncStatus.isSyncing) null else Icons.Rounded.Sync,
+                            enabled = !cloudSyncStatus.isSyncing,
+                            onClick = onSyncNowClick,
+                            testTag = "profile_sync_now_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

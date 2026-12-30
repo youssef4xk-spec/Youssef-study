@@ -228,12 +228,104 @@ class StudyViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 _uiState.update { it.copy(studentProfile = latestProfile) }
             }
-            if (outcome.restoredCount > 0) {
+            if (outcome.errorMessage != null) {
                 _uiState.update {
-                    it.copy(statusBanner = "Restored your saved study data & profile from Firebase!")
+                    it.copy(statusBanner = "Cloud sync warning: ${outcome.errorMessage}")
+                }
+            } else if (outcome.restoredCount > 0) {
+                _uiState.update {
+                    it.copy(statusBanner = "Restored ${outcome.restoredCount} item(s) from your Firebase account!")
                 }
             }
             onComplete?.invoke(latestProfile.onboardingCompleted)
+        }
+    }
+
+    private var lastAutoResumeSyncMs: Long = 0L
+
+    fun syncIfNeededOnResume() {
+        val now = System.currentTimeMillis()
+        val pending = SchedulePreferences.hasPendingCloudSync(getApplication())
+        if (!pending && now - lastAutoResumeSyncMs < 45_000L) return
+        if (com.example.auth.EmailAuthHelper.getCurrentUser(getApplication()) == null) return
+        lastAutoResumeSyncMs = now
+        viewModelScope.launch {
+            val outcome = FirestoreAppDataSync.syncOrRestoreAll(
+                context = getApplication(),
+                repository = repository,
+                accountStore = null,
+                localAccount = null
+            )
+            if (outcome.restoredSettings) {
+                val lessons = SchedulePreferences.loadTeacherLessons(getApplication())
+                val settings = SchedulePreferences.loadReminderSettings(getApplication())
+                val profile = SchedulePreferences.loadStudentRoutineProfile(getApplication())
+                val canEdit = SchedulePreferences.loadCoachCanEditPlan(getApplication())
+                val lang = outcome.restoredLanguageName?.let { name ->
+                    StudyLanguage.entries.firstOrNull { it.name == name }
+                }
+                val todayKey = DailyScheduleEngine.dayKeyFromMillis(System.currentTimeMillis())
+                val studiedToday = SchedulePreferences.loadStudiedSecondsForDate(getApplication(), todayKey)
+                _uiState.update { current ->
+                    current.copy(
+                        teacherLessons = lessons,
+                        reminderSettings = settings,
+                        studentProfile = profile,
+                        coachCanEditPlan = canEdit,
+                        preferredLanguage = lang ?: current.preferredLanguage,
+                        studiedSecondsToday = studiedToday
+                    )
+                }
+                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+            }
+        }
+    }
+
+    fun forceCloudSyncNow(accountStore: LocalAccountStore, account: LocalAccount, onAccountUpdated: (LocalAccount) -> Unit) {
+        viewModelScope.launch {
+            val outcome = FirestoreAppDataSync.syncOrRestoreAll(
+                context = getApplication(),
+                repository = repository,
+                accountStore = accountStore,
+                localAccount = account
+            )
+            val refreshed = accountStore.getCurrentAccount()
+            if (refreshed != null && refreshed != account) {
+                onAccountUpdated(refreshed)
+            }
+            if (outcome.restoredSettings) {
+                val lessons = SchedulePreferences.loadTeacherLessons(getApplication())
+                val settings = SchedulePreferences.loadReminderSettings(getApplication())
+                val profile = SchedulePreferences.loadStudentRoutineProfile(getApplication())
+                val canEdit = SchedulePreferences.loadCoachCanEditPlan(getApplication())
+                val lang = outcome.restoredLanguageName?.let { name ->
+                    StudyLanguage.entries.firstOrNull { it.name == name }
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        teacherLessons = lessons,
+                        reminderSettings = settings,
+                        studentProfile = profile,
+                        coachCanEditPlan = canEdit,
+                        preferredLanguage = lang ?: current.preferredLanguage
+                    )
+                }
+                runCatching { StudyReminderScheduler.rescheduleAll(getApplication()) }
+            }
+            _uiState.update {
+                it.copy(
+                    statusBanner = when {
+                        outcome.errorMessage != null -> "Cloud backup failed: ${outcome.errorMessage}"
+                        outcome.restoredCount > 0 && outcome.backedUpCount > 0 ->
+                            "Synced! Restored ${outcome.restoredCount} and backed up ${outcome.backedUpCount} item(s)."
+                        outcome.restoredCount > 0 ->
+                            "Restored ${outcome.restoredCount} item(s) from Firebase!"
+                        outcome.backedUpCount > 0 ->
+                            "Backed up ${outcome.backedUpCount} item(s) to Firebase!"
+                        else -> "Everything is already safely backed up in Firebase!"
+                    }
+                )
+            }
         }
     }
 

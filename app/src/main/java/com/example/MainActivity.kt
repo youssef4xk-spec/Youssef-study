@@ -37,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -47,8 +48,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.auth.FirestoreAppDataSync
 import com.example.auth.FirestoreUserSync
 import com.example.auth.LocalAccount
 import com.example.auth.LocalAccountStore
@@ -245,6 +250,18 @@ private fun YoussefStudyApp(
     viewModel: StudyViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val cloudSyncStatus by FirestoreAppDataSync.syncStatus.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, account.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncIfNeededOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var avatarBitmap by remember(account.avatarPath) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(account.avatarPath) {
@@ -278,6 +295,10 @@ private fun YoussefStudyApp(
                 completedTasksCount = state.completedCount,
                 totalTasksCount = state.tasks.size,
                 teacherLessonsCount = state.teacherLessons.size,
+                cloudSyncStatus = cloudSyncStatus,
+                onSyncNowClick = {
+                    viewModel.forceCloudSyncNow(accountStore, account, onAccountUpdated)
+                },
                 onSelectLanguage = viewModel::setPreferredLanguage,
                 onOpenTeacherSchedule = viewModel::openTeacherScheduleSheet,
                 onOpenRoutineEditor = onOpenRoutineEditor,
